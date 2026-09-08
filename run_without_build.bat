@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-echo [RUN] Starting eyeProgram from source...
+echo [RUN] Starting reHand from source...
 py -3.12 main.py
 
 if errorlevel 1 (
