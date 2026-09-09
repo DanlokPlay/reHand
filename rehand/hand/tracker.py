@@ -16,7 +16,18 @@ class TrackedHand:
     confidence: float
     palm_x: float
     palm_y: float
-    near_frame_edge: bool = False
+    palm_near_edge: bool = False
+    fingertips_near_edge: bool = False
+
+    @property
+    def near_frame_edge(self) -> bool:
+        return self.palm_near_edge or self.fingertips_near_edge
+
+
+@dataclass(frozen=True)
+class EdgeQuality:
+    palm_near_edge: bool = False
+    fingertips_near_edge: bool = False
 
 
 def detection_score(handedness) -> float:
@@ -56,24 +67,44 @@ def inside_zone(
     )
 
 
-EDGE_LANDMARK_INDICES = (0, 4, 5, 8, 9, 12, 13, 16, 17, 20)
+PALM_EDGE_LANDMARK_INDICES = (0, 5, 9, 13, 17)
+FINGERTIP_EDGE_LANDMARK_INDICES = (4, 8, 12, 16, 20)
+
+
+def _indices_near_edge(landmarks, indices, margin: float) -> bool:
+    return any(
+        point.x <= margin
+        or point.x >= 1.0 - margin
+        or point.y <= margin
+        or point.y >= 1.0 - margin
+        for point in (landmarks[index] for index in indices)
+    )
+
+
+def edge_quality(
+    hand_landmarks,
+    margin: float = HAND_TUNING.physical_edge_margin,
+) -> EdgeQuality:
+    try:
+        landmarks = hand_landmarks.landmark
+        return EdgeQuality(
+            palm_near_edge=_indices_near_edge(
+                landmarks, PALM_EDGE_LANDMARK_INDICES, margin
+            ),
+            fingertips_near_edge=_indices_near_edge(
+                landmarks, FINGERTIP_EDGE_LANDMARK_INDICES, margin
+            ),
+        )
+    except (AttributeError, IndexError, TypeError):
+        return EdgeQuality(True, True)
 
 
 def near_physical_edge(
     hand_landmarks,
     margin: float = HAND_TUNING.physical_edge_margin,
 ) -> bool:
-    try:
-        landmarks = hand_landmarks.landmark
-        return any(
-            point.x <= margin
-            or point.x >= 1.0 - margin
-            or point.y <= margin
-            or point.y >= 1.0 - margin
-            for point in (landmarks[index] for index in EDGE_LANDMARK_INDICES)
-        )
-    except (AttributeError, IndexError, TypeError):
-        return True
+    quality = edge_quality(hand_landmarks, margin)
+    return quality.palm_near_edge or quality.fingertips_near_edge
 
 
 class EdgeStabilityGate:
@@ -187,6 +218,7 @@ class StableHandSelector:
             if hand_over_face(landmarks, face_boxes, self.tuning):
                 continue
             palm_x, palm_y = tracking_point(landmarks)
+            quality = edge_quality(landmarks, self.tuning.physical_edge_margin)
             candidates.append(
                 TrackedHand(
                     landmarks=landmarks,
@@ -194,9 +226,8 @@ class StableHandSelector:
                     confidence=score,
                     palm_x=palm_x,
                     palm_y=palm_y,
-                    near_frame_edge=near_physical_edge(
-                        landmarks, self.tuning.physical_edge_margin
-                    ),
+                    palm_near_edge=quality.palm_near_edge,
+                    fingertips_near_edge=quality.fingertips_near_edge,
                 )
             )
 

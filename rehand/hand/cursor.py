@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import statistics
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -125,6 +126,183 @@ class MotionHistory:
         self.last_at = now
         return self.filtered_x, self.filtered_y
 
+
+@dataclass(frozen=True)
+class PalmPose:
+    x: float
+    y: float
+    scale: float
+    reanchor_required: bool = False
+
+
+class PalmPoseEstimator:
+    """Estimate a stable palm center and its apparent size in camera pixels."""
+
+    SUPPORT_INDICES = (0, 5, 9, 13, 17)
+    SCALE_PAIRS = (
+        (0, 5),
+        (0, 9),
+        (0, 13),
+        (0, 17),
+        (5, 9),
+        (9, 13),
+        (13, 17),
+    )
+
+    def __init__(
+        self,
+        scale_smoothing_seconds: float = CURSOR_TUNING.palm_scale_smoothing_seconds,
+        scale_reanchor_ratio: float = CURSOR_TUNING.palm_scale_reanchor_ratio,
+    ) -> None:
+        self.scale_smoothing_seconds = scale_smoothing_seconds
+        self.scale_reanchor_ratio = scale_reanchor_ratio
+        self.center_history = MotionHistory()
+        self.smoothed_scale: Optional[float] = None
+        self.last_at: Optional[float] = None
+
+    def reset(self) -> None:
+        self.center_history.reset()
+        self.smoothed_scale = None
+        self.last_at = None
+
+    @staticmethod
+    def _pixel_distance(point_a, point_b, width: int, height: int) -> float:
+        return math.hypot(
+            (point_a.x - point_b.x) * width,
+            (point_a.y - point_b.y) * height,
+        )
+
+    def update(
+        self,
+        hand_landmarks,
+        frame_width: int,
+        frame_height: int,
+        now: Optional[float] = None,
+    ) -> PalmPose:
+        now = time.monotonic() if now is None else now
+        landmarks = hand_landmarks.landmark
+        support = [landmarks[index] for index in self.SUPPORT_INDICES]
+        center_x = sum(point.x for point in support) / len(support)
+        center_y = sum(point.y for point in support) / len(support)
+        stable_x, stable_y = self.center_history.update(center_x, center_y, now)
+        candidates = [
+            self._pixel_distance(landmarks[first], landmarks[second], frame_width, frame_height)
+            for first, second in self.SCALE_PAIRS
+        ]
+        raw_scale = max(1.0, statistics.median(candidates))
+
+        reanchor_required = False
+        if self.smoothed_scale is None or self.last_at is None:
+            self.smoothed_scale = raw_scale
+        else:
+            scale_change = abs(raw_scale - self.smoothed_scale) / max(1.0, self.smoothed_scale)
+            if scale_change >= self.scale_reanchor_ratio:
+                self.smoothed_scale = raw_scale
+                reanchor_required = True
+            else:
+                dt = max(0.001, min(0.1, now - self.last_at))
+                alpha = 1.0 - math.exp(-dt / max(0.001, self.scale_smoothing_seconds))
+                self.smoothed_scale += (raw_scale - self.smoothed_scale) * alpha
+        self.last_at = now
+        return PalmPose(
+            stable_x * frame_width,
+            stable_y * frame_height,
+            self.smoothed_scale,
+            reanchor_required,
+        )
+
+
+class RelativeCursorMapper:
+    """Linear relative cursor mapping normalized by the visible palm size."""
+
+    def __init__(
+        self,
+        screen: ScreenRect,
+        inverse_x: bool = True,
+        gain: float = CURSOR_TUNING.relative_gain,
+        deadzone_pixels: float = CURSOR_TUNING.relative_deadzone_pixels,
+        maximum_delta_palms: float = CURSOR_TUNING.relative_max_delta_palms,
+    ) -> None:
+        self.screen = screen
+        self.inverse_x = inverse_x
+        self.gain = gain
+        self.deadzone_pixels = deadzone_pixels
+        self.maximum_delta_palms = maximum_delta_palms
+        self.previous_pose: Optional[PalmPose] = None
+        self.cursor_x = screen.left + max(0, screen.width - 1) / 2.0
+        self.cursor_y = screen.top + max(0, screen.height - 1) / 2.0
+        self.pending_x = 0.0
+        self.pending_y = 0.0
+        self.output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
+
+    @property
+    def anchored(self) -> bool:
+        return self.previous_pose is not None
+
+    def reset(self, current_cursor: Optional[tuple[int, int]] = None) -> None:
+        self.previous_pose = None
+        self.pending_x = 0.0
+        self.pending_y = 0.0
+        if current_cursor is not None:
+            self.cursor_x = float(current_cursor[0])
+            self.cursor_y = float(current_cursor[1])
+            self._clamp_cursor()
+            self.output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
+
+    def _clamp_cursor(self) -> None:
+        self.cursor_x = clamp(
+            self.cursor_x,
+            float(self.screen.left),
+            float(self.screen.left + max(0, self.screen.width - 1)),
+        )
+        self.cursor_y = clamp(
+            self.cursor_y,
+            float(self.screen.top),
+            float(self.screen.top + max(0, self.screen.height - 1)),
+        )
+
+    def update(
+        self,
+        pose: PalmPose,
+        current_cursor: Optional[tuple[int, int]] = None,
+    ) -> Optional[tuple[int, int]]:
+        if self.previous_pose is None:
+            self.reset(current_cursor)
+            self.previous_pose = pose
+            return None
+
+        previous = self.previous_pose
+        self.previous_pose = pose
+        if pose.reanchor_required:
+            self.pending_x = 0.0
+            self.pending_y = 0.0
+            return None
+
+        scale = max(1.0, (previous.scale + pose.scale) / 2.0)
+        delta_x_palms = (pose.x - previous.x) / scale
+        delta_y_palms = (pose.y - previous.y) / scale
+        if math.hypot(delta_x_palms, delta_y_palms) > self.maximum_delta_palms:
+            self.pending_x = 0.0
+            self.pending_y = 0.0
+            return None
+        if self.inverse_x:
+            delta_x_palms *= -1.0
+
+        self.pending_x += delta_x_palms * max(0, self.screen.width - 1) * self.gain
+        self.pending_y += delta_y_palms * max(0, self.screen.height - 1) * self.gain
+        if math.hypot(self.pending_x, self.pending_y) < self.deadzone_pixels:
+            return None
+
+        self.cursor_x += self.pending_x
+        self.cursor_y += self.pending_y
+        self.pending_x = 0.0
+        self.pending_y = 0.0
+        self._clamp_cursor()
+        output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
+        if output == self.output:
+            return None
+        self.output = output
+        return output
 
 class AdaptiveCursorSmoother:
     def __init__(self, tuning: CursorTuning = CURSOR_TUNING) -> None:

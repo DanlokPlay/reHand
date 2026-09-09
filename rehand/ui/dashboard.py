@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from ..state import AppMode, DashboardState
-from .animations import AnimatedValue
+from .animations import AnimatedValue, ease_out_cubic
 from .components import (
     UnicodeTextRenderer,
     cover_resize,
@@ -38,6 +38,8 @@ class DashboardRenderer:
         self.pause_animation = AnimatedValue()
         self.hand_animation = AnimatedValue()
         self.toast_animation = AnimatedValue()
+        self._last_gesture = ""
+        self._gesture_changed_at = 0.0
         self.hit_regions: dict[str, tuple[int, int, int, int]] = {}
         self._source_size = (width, height)
         self._base_canvas = np.full(
@@ -122,13 +124,14 @@ class DashboardRenderer:
         for y in range(top, bottom, length + gap):
             cv2.line(image, (left, y), (left, min(y + length, bottom)), color, 1, cv2.LINE_AA)
             cv2.line(image, (right, y), (right, min(y + length, bottom)), color, 1, cv2.LINE_AA)
-        translucent_panel(image, (left + 14, top - 11, left + 132, top + 10), THEME.panel, 0.82, 10)
-        label = "ВЕРНИТЕ РУКУ В ЦЕНТР" if edge_warning else "ЗОНА УПРАВЛЕНИЯ"
+        panel_right = left + (170 if edge_warning else 246)
+        translucent_panel(image, (left + 14, top - 11, panel_right, top + 10), THEME.panel, 0.82, 10)
+        label = "ОТОДВИНЬТЕ ЛАДОНЬ ОТ КРАЯ" if edge_warning else "ЗОНА УВЕРЕННОГО РАСПОЗНАВАНИЯ"
         self.text.draw(
             image,
             label,
             (left + 23, top - 7),
-            9,
+            8,
             THEME.warning if edge_warning else THEME.muted,
             True,
         )
@@ -187,20 +190,20 @@ class DashboardRenderer:
         self.text.draw(image, resolution, (rect[0] + 15, 84), 11, THEME.muted)
 
     def _draw_gesture_toast(self, image, state: DashboardState, now: float) -> None:
-        visible = state.hand.hand_visible or not state.hand.enabled
-        self.toast_animation.set_target(1.0 if visible else 0.0)
+        if state.hand.current_gesture != self._last_gesture:
+            self._last_gesture = state.hand.current_gesture
+            self._gesture_changed_at = now
+        transition = ease_out_cubic((now - self._gesture_changed_at) / 0.18)
+        self.toast_animation.set_target(1.0)
         alpha = self.toast_animation.update(now)
-        if alpha < 0.03:
-            if not visible:
-                self.text.draw(image, "Поднимите руку в рабочую область", (320, 330), 18, THEME.muted, True)
-                return
-            alpha = 0.15
         center_x = (self.width - self.SIDEBAR_WIDTH) // 2
-        width, height = 390, 76
-        top = int(300 + (1.0 - alpha) * 14)
+        width, height = 430, 76
+        base_top = self.height - 76 - 12 - height
+        top = int(base_top + (1.0 - transition) * 10)
+        alpha *= 0.72 + transition * 0.28
         rect = (center_x - width // 2, top, center_x + width // 2, top + height)
         translucent_panel(image, rect, THEME.panel, 0.88 * alpha, 18, THEME.border)
-        icon = "!" if state.hand.edge_warning else "V" if state.hand.v_progress > 0 else "●"
+        icon = "!" if state.hand.edge_warning or state.hand.gesture_warning else "V" if state.hand.v_progress > 0 else "●"
         self.text.draw(image, icon, (rect[0] + 18, top + 19), 24, state.hand.gesture_color, True)
         self.text.draw(image, state.hand.current_gesture, (rect[0] + 62, top + 14), 16, THEME.text, True)
         self.text.draw(image, state.hand.gesture_detail, (rect[0] + 62, top + 41), 11, THEME.muted)
@@ -213,8 +216,8 @@ class DashboardRenderer:
         translucent_panel(image, rect, THEME.panel, 0.82, 16, THEME.border)
         items = (
             ("↗", "Перемещение", "Ладонь"),
-            ("○", "Клик", "Щипок"),
-            ("◆", "Drag", "Кулак"),
+            ("○", "Захват", "Щипок"),
+            ("↕", "Прокрутка", "Большой палец"),
             ("V", "Пауза", "V-жест"),
         )
         item_width = (rect[2] - rect[0]) // len(items)
@@ -234,20 +237,21 @@ class DashboardRenderer:
         self.text.draw(image, "СОСТОЯНИЕ", (x, 84), 10, THEME.subtle, True)
         state_rect = (x, 108, self.width - 18, 174)
         translucent_panel(image, state_rect, THEME.surface, 0.95, 15, THEME.border)
-        color = (
-            THEME.warning
-            if state.hand.edge_warning
-            else THEME.success if state.hand.enabled else THEME.warning
-        )
+        has_warning = state.hand.edge_warning or state.hand.gesture_warning
+        color = THEME.warning if has_warning else THEME.success if state.hand.enabled else THEME.warning
         cv2.circle(image, (x + 18, 130), 5, color, -1, cv2.LINE_AA)
         status_label = (
-            "У края камеры"
+            "Ладонь у края"
             if state.hand.edge_warning
+            else "Пальцы у края"
+            if state.hand.gesture_warning
             else "Включено" if state.hand.enabled else "Пауза"
         )
         status_detail = (
-            "Верните руку в центр"
+            "Движение приостановлено"
             if state.hand.edge_warning
+            else "Движение остаётся активным"
+            if state.hand.gesture_warning
             else "Курсор следует за рукой"
             if state.hand.enabled
             else "Покажите V для включения"
@@ -297,7 +301,7 @@ class DashboardRenderer:
         self.text.draw(image, str(state.scroll_speed), (self.width - 75, 503), 11, THEME.muted, True)
         zone_rect = (x, 558, self.width - 18, 604)
         rounded_rectangle(image, zone_rect, THEME.surface_hover, 12)
-        self.text.draw(image, "Настроить рабочую область", (x + 25, 572), 11, THEME.text, True)
+        self.text.draw(image, "Настроить зону распознавания", (x + 12, 572), 10, THEME.text, True)
         self.hit_regions["EDIT_ZONE"] = zone_rect
 
     def hit_test(self, x: int, y: int) -> str | None:

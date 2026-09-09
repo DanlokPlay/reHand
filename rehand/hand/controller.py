@@ -42,7 +42,9 @@ class HandController:
         self.pinch_was_pressed = False
         self.pinch_dragging = False
         self.drag_requested = False
-        self.last_scroll_at = 0.0
+        self.scroll_accumulator = 0.0
+        self.active_scroll_direction: Optional[str] = None
+        self.release_feedback_until = 0.0
         self.last_click_at = 0.0
         self.last_double_click_at = 0.0
         self.last_pinch_click_at = 0.0
@@ -71,6 +73,8 @@ class HandController:
         self.pinch_was_pressed = False
         self.pinch_dragging = False
         self.drag_requested = False
+        self.scroll_accumulator = 0.0
+        self.active_scroll_direction = None
 
     def _update_toggle(self, v_sign: bool, dt: float) -> list[MouseCommand]:
         commands: list[MouseCommand] = []
@@ -111,9 +115,10 @@ class HandController:
         self._dt(now)
         self.state.hand_visible = False
         self.state.edge_warning = False
+        self.state.gesture_warning = False
         self.state.hand_confidence = 0.0
         self.state.current_gesture = "Пауза" if not self.state.enabled else "Поднимите руку"
-        self.state.gesture_detail = "Покажите ладонь в рабочей области"
+        self.state.gesture_detail = "Покажите ладонь в зоне распознавания"
         commands: list[MouseCommand] = []
         if self.state.mouse_pressed:
             commands.append(MouseCommand(CommandType.LEFT_UP))
@@ -140,9 +145,39 @@ class HandController:
         self.state.hand_confidence = confidence
         self.state.selected_handedness = handedness
         self.state.edge_warning = True
+        self.state.gesture_warning = False
         self.state.current_gesture = "Край камеры"
-        self.state.gesture_detail = "Верните руку в центр кадра"
+        self.state.gesture_detail = "Отодвиньте ладонь от края"
         self.state.gesture_color = (36, 191, 251)
+        return commands
+
+    def set_gesture_warning(
+        self,
+        confidence: float,
+        handedness: str,
+        release_actions: bool = False,
+        now: Optional[float] = None,
+    ) -> list[MouseCommand]:
+        """Keep movement active while clipped fingertips make gestures unsafe."""
+        now = time.monotonic() if now is None else now
+        self._dt(now)
+        commands: list[MouseCommand] = []
+        if not self.v_waiting_for_release:
+            self.v_progress = 0.0
+            self.state.v_progress = 0.0
+        if release_actions:
+            if self.state.mouse_pressed:
+                commands.append(MouseCommand(CommandType.LEFT_UP))
+                self.state.mouse_pressed = False
+            self._reset_actions()
+        self.state.hand_visible = True
+        self.state.hand_confidence = confidence
+        self.state.selected_handedness = handedness
+        self.state.edge_warning = False
+        self.state.gesture_warning = True
+        self.state.current_gesture = "Жест недоступен"
+        self.state.gesture_detail = "Движение курсора остаётся активным"
+        self.state.gesture_color = (52, 180, 235)
         return commands
 
     def update(
@@ -157,6 +192,8 @@ class HandController:
         self.state.hand_visible = True
         self.state.hand_confidence = confidence
         self.state.selected_handedness = handedness
+        self.state.edge_warning = False
+        self.state.gesture_warning = False
         commands = self._update_toggle(observation.v_sign, dt)
 
         if observation.v_sign or self.v_waiting_for_release:
@@ -203,7 +240,7 @@ class HandController:
             return commands
 
         self.pinch_confidence = update_confidence(
-            self.pinch_confidence, observation.pinch_pressed, dt, 0.07, 0.14
+            self.pinch_confidence, observation.pinch_pressed, dt, 0.07, 0.08
         )
         pinch_threshold = (
             self.tuning.click_confidence_release
@@ -213,8 +250,7 @@ class HandController:
         pinch_pressed = self.pinch_confidence >= pinch_threshold
         if pinch_pressed and not self.pinch_was_pressed:
             self.pinch_started_at = now
-        if pinch_pressed and self.pinch_started_at and not self.pinch_dragging:
-            if now - self.pinch_started_at >= self.tuning.pinch_hold_delay:
+            if not self.state.mouse_pressed:
                 commands.append(MouseCommand(CommandType.LEFT_DOWN))
                 self.state.mouse_pressed = True
                 self.pinch_dragging = True
@@ -229,37 +265,29 @@ class HandController:
             self.pinch_release_started_at = 0.0
 
         if self.pinch_was_pressed and not effective_pressed:
-            hold_duration = now - self.pinch_started_at if self.pinch_started_at else 0.0
             self.pinch_started_at = 0.0
             if self.pinch_dragging:
-                commands.append(MouseCommand(CommandType.LEFT_UP))
-                self.state.mouse_pressed = False
+                if self.state.mouse_pressed:
+                    commands.append(MouseCommand(CommandType.LEFT_UP))
+                    self.state.mouse_pressed = False
                 self.pinch_dragging = False
-            elif hold_duration < self.tuning.pinch_hold_delay:
-                if self.last_pinch_click_at and now - self.last_pinch_click_at <= self.tuning.double_click_window:
-                    if now - self.last_double_click_at >= self.tuning.double_click_cooldown:
-                        # The first pinch has already emitted one click. A single
-                        # additional click lets Windows combine the pair into a
-                        # double-click without accidentally producing three clicks.
-                        commands.append(MouseCommand(CommandType.CLICK))
-                        self.last_click_at = now
-                        self.last_double_click_at = now
-                        self.last_pinch_click_at = 0.0
-                elif now - self.last_click_at >= self.tuning.single_click_cooldown:
-                    commands.append(MouseCommand(CommandType.CLICK))
-                    self.last_click_at = now
-                    self.last_pinch_click_at = now
+                self.release_feedback_until = now + 0.32
         self.pinch_was_pressed = effective_pressed
 
         if self.pinch_dragging:
-            self.state.current_gesture = "Перетаскивание"
-            self.state.gesture_detail = "Удерживается щипок"
+            self.state.current_gesture = "Объект захвачен"
+            self.state.gesture_detail = "Разожмите пальцы, чтобы отпустить"
             self.state.gesture_color = (0, 145, 255)
             return commands
         if observation.pinch_ready or pinch_pressed:
             self.state.current_gesture = "Щипок"
-            self.state.gesture_detail = "Отпустите для клика" if pinch_pressed else "Готов к клику"
+            self.state.gesture_detail = "Сведите большой и указательный пальцы"
             self.state.gesture_color = (56, 212, 208)
+            return commands
+        if now < self.release_feedback_until:
+            self.state.current_gesture = "Отпущено"
+            self.state.gesture_detail = "Объект зафиксирован"
+            self.state.gesture_color = (191, 219, 56)
             return commands
 
         scroll_direction = observation.scroll_direction
@@ -269,17 +297,33 @@ class HandController:
         self.scroll_down_confidence = update_confidence(
             self.scroll_down_confidence, scroll_direction == "scroll_down", dt, 0.06, 0.12
         )
-        if now - self.last_scroll_at >= self.tuning.scroll_cooldown:
-            amount = max(
-                1,
-                int(round(self.scroll_speed * self.tuning.scroll_cooldown / 0.25)),
+        confirmed_direction = (
+            "scroll_up"
+            if self.scroll_up_confidence >= 0.8
+            else "scroll_down"
+            if self.scroll_down_confidence >= 0.8
+            else None
+        )
+        if confirmed_direction != self.active_scroll_direction:
+            self.active_scroll_direction = confirmed_direction
+            self.scroll_accumulator = 0.0
+        if confirmed_direction:
+            speed = int(
+                clamp(
+                    self.scroll_speed,
+                    self.tuning.scroll_speed_minimum,
+                    self.tuning.scroll_speed_maximum,
+                )
             )
-            if self.scroll_up_confidence >= 0.8:
+            self.scroll_accumulator += dt * speed
+            amount = int(self.scroll_accumulator + 1e-9)
+            if amount:
+                self.scroll_accumulator -= amount
+                if confirmed_direction == "scroll_down":
+                    amount *= -1
                 commands.append(MouseCommand(CommandType.SCROLL, amount))
-                self.last_scroll_at = now
-            elif self.scroll_down_confidence >= 0.8:
-                commands.append(MouseCommand(CommandType.SCROLL, -amount))
-                self.last_scroll_at = now
+        else:
+            self.scroll_accumulator = 0.0
 
         if scroll_direction:
             self.state.current_gesture = "Прокрутка"

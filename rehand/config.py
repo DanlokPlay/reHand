@@ -21,12 +21,10 @@ CAMERA_MINIMUM_FPS = 24.0
 @dataclass(frozen=True)
 class HandTuning:
     fist_cooldown: float = 0.20
-    scroll_cooldown: float = 0.035
     single_click_cooldown: float = 0.30
     double_click_cooldown: float = 0.50
     double_click_window: float = 0.38
-    pinch_hold_delay: float = 0.30
-    pinch_release_delay: float = 0.14
+    pinch_release_delay: float = 0.06
     pinch_activate_ratio: float = 0.78
     pinch_release_ratio: float = 1.10
     pinch_close_scale: float = 0.48
@@ -48,20 +46,17 @@ class HandTuning:
     gesture_history_seconds: float = 0.32
     click_confirmation_seconds: float = 0.07
     action_confirmation_seconds: float = 0.10
-    physical_edge_margin: float = 0.03
-    edge_recovery_seconds: float = 0.12
-    motion_history_seconds: float = 0.18
-    motion_history_samples: int = 7
-    gesture_history_seconds: float = 0.32
     minimum_detection_score: float = 0.52
-    face_filter_interval: float = 0.30
+    face_filter_interval: float = 0.50
     face_overlap_ratio: float = 0.88
     face_padding_x: float = 0.03
     face_padding_y: float = 0.06
     v_hold_seconds: float = 0.90
     v_release_seconds: float = 0.25
     v_progress_fall_seconds: float = 0.32
-    scroll_speed: int = 140
+    scroll_speed: int = 5
+    scroll_speed_minimum: int = 1
+    scroll_speed_maximum: int = 20
 
 
 @dataclass(frozen=True)
@@ -72,6 +67,11 @@ class CursorTuning:
     smoothing_min_alpha: float = 0.55
     smoothing_max_alpha: float = 0.95
     fast_distance_pixels: float = 160.0
+    relative_gain: float = 0.35
+    relative_deadzone_pixels: float = 2.5
+    relative_max_delta_palms: float = 0.85
+    palm_scale_smoothing_seconds: float = 0.20
+    palm_scale_reanchor_ratio: float = 0.25
     edge_overscan: float = 0.28
     edge_slowdown_margin: float = 0.12
     edge_slowdown_factor: float = 0.55

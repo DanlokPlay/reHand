@@ -1,4 +1,11 @@
-from rehand.hand.cursor import CursorMapper, MotionHistory, ScreenRect
+from rehand.hand.cursor import (
+    CursorMapper,
+    MotionHistory,
+    PalmPose,
+    PalmPoseEstimator,
+    RelativeCursorMapper,
+    ScreenRect,
+)
 
 from .helpers import translated, v_hand
 
@@ -38,3 +45,52 @@ def test_motion_history_follows_sustained_movement():
         result = history.update(value, 0.5, now=index * 0.04)
     assert result[0] > 0.55
     assert result[1] == 0.5
+
+
+def test_relative_cursor_anchors_without_moving_then_uses_palm_scale():
+    mapper = RelativeCursorMapper(
+        ScreenRect(0, 0, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0
+    )
+    assert mapper.update(PalmPose(100, 100, 100), current_cursor=(500, 250)) is None
+    assert mapper.update(PalmPose(150, 100, 100)) == (675, 250)
+
+
+def test_relative_cursor_gives_same_motion_for_proportionally_scaled_hands():
+    small = RelativeCursorMapper(
+        ScreenRect(0, 0, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0
+    )
+    large = RelativeCursorMapper(
+        ScreenRect(0, 0, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0
+    )
+    small.update(PalmPose(100, 100, 80), current_cursor=(500, 250))
+    large.update(PalmPose(200, 200, 160), current_cursor=(500, 250))
+    assert small.update(PalmPose(140, 100, 80)) == large.update(
+        PalmPose(280, 200, 160)
+    )
+
+
+def test_relative_cursor_reanchors_on_scale_jump_without_cursor_jump():
+    mapper = RelativeCursorMapper(
+        ScreenRect(0, 0, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0
+    )
+    mapper.update(PalmPose(100, 100, 100), current_cursor=(500, 250))
+    assert mapper.update(PalmPose(180, 100, 160, reanchor_required=True)) is None
+    assert mapper.update(PalmPose(196, 100, 160)) == (535, 250)
+
+
+def test_relative_cursor_updates_anchor_while_clamped_at_screen_edge():
+    mapper = RelativeCursorMapper(
+        ScreenRect(0, 0, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0
+    )
+    mapper.update(PalmPose(100, 100, 100), current_cursor=(990, 250))
+    assert mapper.update(PalmPose(180, 100, 100)) == (999, 250)
+    assert mapper.update(PalmPose(170, 100, 100)) == (964, 250)
+
+
+def test_palm_pose_estimator_rejects_one_landmark_scale_outlier():
+    estimator = PalmPoseEstimator(scale_smoothing_seconds=0.20)
+    hand = v_hand()
+    first = estimator.update(hand, 1280, 720, now=0.0)
+    hand.landmark[5].x += 0.20
+    second = estimator.update(hand, 1280, 720, now=0.03)
+    assert abs(second.scale - first.scale) / first.scale < 0.10

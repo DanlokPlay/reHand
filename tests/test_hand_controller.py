@@ -45,20 +45,59 @@ def test_paused_controller_does_not_emit_clicks_or_scroll():
     assert commands == []
 
 
-def test_two_short_pinches_emit_exactly_two_clicks():
+def _pinch_cycle(controller, start):
+    commands = []
+    now = start
+    while now <= start + 0.12:
+        commands.extend(controller.update(GestureObservation(pinch_pressed=True), now=now))
+        now += 0.02
+    while now <= start + 0.42:
+        commands.extend(controller.update(GestureObservation(), now=now))
+        now += 0.02
+    return commands
+
+
+def test_pinch_presses_after_confirmation_and_releases_after_opening():
     controller = HandController()
+    commands = _pinch_cycle(controller, 1.0)
+    assert [command.type for command in commands] == [
+        CommandType.LEFT_DOWN,
+        CommandType.LEFT_UP,
+    ]
+    assert not controller.state.mouse_pressed
 
-    controller.last_update_at = 1.0
-    controller.pinch_was_pressed = True
-    controller.pinch_started_at = 0.9
-    first = controller.update(GestureObservation(), now=1.1)
 
-    controller.pinch_was_pressed = True
-    controller.pinch_started_at = 1.2
-    second = controller.update(GestureObservation(), now=1.3)
+def test_two_short_pinches_emit_two_normal_mouse_cycles():
+    controller = HandController()
+    commands = _pinch_cycle(controller, 1.0) + _pinch_cycle(controller, 1.5)
+    assert [command.type for command in commands] == [
+        CommandType.LEFT_DOWN,
+        CommandType.LEFT_UP,
+        CommandType.LEFT_DOWN,
+        CommandType.LEFT_UP,
+    ]
 
-    commands = first + second
-    assert [command.type for command in commands] == [CommandType.CLICK, CommandType.CLICK]
+
+def _scroll_amount(step):
+    controller = HandController()
+    controller.scroll_speed = 5
+    controller.scroll_up_confidence = 1.0
+    controller.last_update_at = 0.0
+    commands = []
+    now = step
+    while now <= 1.0 + 1e-9:
+        commands.extend(
+            controller.update(
+                GestureObservation(scroll_direction="scroll_up"), now=now
+            )
+        )
+        now += step
+    return sum(command.amount for command in commands if command.type == CommandType.SCROLL)
+
+
+def test_scroll_speed_is_steps_per_second_and_does_not_depend_on_fps():
+    assert _scroll_amount(0.02) == 5
+    assert _scroll_amount(0.05) == 5
 
 
 def test_edge_warning_releases_drag_without_disabling_control():
@@ -73,4 +112,27 @@ def test_edge_warning_releases_drag_without_disabling_control():
     assert [command.type for command in commands] == [CommandType.LEFT_UP]
     assert controller.state.enabled
     assert controller.state.edge_warning
+    assert not controller.state.mouse_pressed
+
+
+def test_fingertip_warning_keeps_motion_enabled_then_safely_releases_drag():
+    controller = HandController()
+    controller.state.mouse_pressed = True
+    controller.pinch_dragging = True
+    commands = controller.set_gesture_warning(
+        confidence=0.9,
+        handedness="Right",
+        release_actions=False,
+        now=1.0,
+    )
+    assert commands == []
+    assert controller.pointer_motion_allowed
+    assert controller.state.mouse_pressed
+    commands = controller.set_gesture_warning(
+        confidence=0.9,
+        handedness="Right",
+        release_actions=True,
+        now=1.23,
+    )
+    assert [command.type for command in commands] == [CommandType.LEFT_UP]
     assert not controller.state.mouse_pressed

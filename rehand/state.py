@@ -13,10 +13,10 @@ class AppMode(str, Enum):
 
 class StartupStage(str, Enum):
     STARTING = "Запуск приложения"
-    CAMERA = "Подключение камеры"
-    RESOLUTION = "Выбор разрешения"
-    MODELS = "Загрузка распознавания"
-    READY = "Всё готово"
+    CAMERA = "Подключаем камеру"
+    RESOLUTION = "Проверяем скорость"
+    MODELS = "Настраиваем распознавание"
+    READY = "Готово"
     ERROR = "Ошибка запуска"
 
 
@@ -42,6 +42,7 @@ class HandControlState:
     hand_confidence: float = 0.0
     hand_visible: bool = False
     edge_warning: bool = False
+    gesture_warning: bool = False
     selected_handedness: str = ""
     last_action_at: float = 0.0
 
@@ -53,6 +54,6 @@ class DashboardState:
     hand: HandControlState = field(default_factory=HandControlState)
     inverse: bool = True
     show_landmarks: bool = True
-    scroll_speed: int = 140
+    scroll_speed: int = 5
     processing_fps: float = 0.0
     latency_ms: float = 0.0

@@ -1,4 +1,9 @@
-from rehand.hand.tracker import EdgeStabilityGate, StableHandSelector, near_physical_edge
+from rehand.hand.tracker import (
+    EdgeStabilityGate,
+    StableHandSelector,
+    edge_quality,
+    near_physical_edge,
+)
 
 from .helpers import Handedness, translated, v_hand
 
@@ -54,6 +59,21 @@ def test_physical_edge_uses_key_landmarks():
     hand = v_hand()
     hand.landmark[8].x = 0.01
     assert near_physical_edge(hand)
+
+
+def test_fingertip_edge_does_not_mark_palm_as_unsafe():
+    hand = v_hand()
+    hand.landmark[8].x = 0.01
+    quality = edge_quality(hand)
+    assert quality.fingertips_near_edge
+    assert not quality.palm_near_edge
+
+
+def test_palm_support_point_at_edge_is_unsafe_for_motion():
+    hand = v_hand()
+    hand.landmark[9].y = 0.01
+    quality = edge_quality(hand)
+    assert quality.palm_near_edge
 
 
 def test_edge_gate_requires_stable_return():
