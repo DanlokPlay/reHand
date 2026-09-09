@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Optional
 
@@ -16,6 +18,111 @@ class GestureObservation:
     middle_pinch: bool = False
     scroll_direction: Optional[str] = None
     v_sign: bool = False
+
+
+class _TemporalSignal:
+    def __init__(
+        self,
+        activation_seconds: float,
+        release_seconds: float,
+        dropout_grace: float = 0.045,
+    ) -> None:
+        self.activation_seconds = activation_seconds
+        self.release_seconds = release_seconds
+        self.dropout_grace = dropout_grace
+        self.state = False
+        self.active_since: Optional[float] = None
+        self.inactive_since: Optional[float] = None
+
+    def reset(self) -> None:
+        self.state = False
+        self.active_since = None
+        self.inactive_since = None
+
+    def update(self, active: bool, now: float) -> bool:
+        if active:
+            if self.inactive_since is not None:
+                if now - self.inactive_since > self.dropout_grace and not self.state:
+                    self.active_since = now
+                self.inactive_since = None
+            if self.active_since is None:
+                self.active_since = now
+            if not self.state and now - self.active_since >= self.activation_seconds:
+                self.state = True
+            return self.state
+
+        if self.inactive_since is None:
+            self.inactive_since = now
+        if self.state:
+            if now - self.inactive_since >= self.release_seconds:
+                self.state = False
+                self.active_since = None
+        elif now - self.inactive_since > self.dropout_grace:
+            self.active_since = None
+        return self.state
+
+
+class GestureHistory:
+    """Time-based gesture memory that rejects one-frame activations and dropouts."""
+
+    def __init__(
+        self,
+        history_seconds: float = HAND_TUNING.gesture_history_seconds,
+    ) -> None:
+        self.history_seconds = history_seconds
+        self.samples: deque[tuple[float, GestureObservation]] = deque()
+        self._signals = {
+            "fist": _TemporalSignal(0.05, 0.06),
+            "pinch_ready": _TemporalSignal(0.025, 0.05),
+            "pinch_pressed": _TemporalSignal(0.035, 0.045),
+            "middle_pinch": _TemporalSignal(0.05, 0.06),
+            "scroll_up": _TemporalSignal(0.05, 0.06),
+            "scroll_down": _TemporalSignal(0.05, 0.06),
+            "v_sign": _TemporalSignal(0.05, 0.08),
+        }
+
+    def reset(self) -> None:
+        self.samples.clear()
+        for signal in self._signals.values():
+            signal.reset()
+
+    def update(
+        self,
+        observation: GestureObservation,
+        now: Optional[float] = None,
+    ) -> GestureObservation:
+        now = time.monotonic() if now is None else now
+        self.samples.append((now, observation))
+        cutoff = now - self.history_seconds
+        while self.samples and self.samples[0][0] < cutoff:
+            self.samples.popleft()
+
+        fist = self._signals["fist"].update(observation.fist, now)
+        pinch_ready = self._signals["pinch_ready"].update(observation.pinch_ready, now)
+        pinch_pressed = self._signals["pinch_pressed"].update(
+            observation.pinch_pressed, now
+        )
+        middle_pinch = self._signals["middle_pinch"].update(
+            observation.middle_pinch, now
+        )
+        scroll_up = self._signals["scroll_up"].update(
+            observation.scroll_direction == "scroll_up", now
+        )
+        scroll_down = self._signals["scroll_down"].update(
+            observation.scroll_direction == "scroll_down", now
+        )
+        v_sign = self._signals["v_sign"].update(observation.v_sign, now)
+        return GestureObservation(
+            fist=fist,
+            pinch_ready=pinch_ready,
+            pinch_pressed=pinch_pressed,
+            pinch_released=not pinch_pressed,
+            middle_pinch=middle_pinch,
+            scroll_direction=(
+                "scroll_up" if scroll_up else "scroll_down" if scroll_down else None
+            ),
+            v_sign=v_sign,
+        )
 
 
 def clamp(value: float, minimum: float, maximum: float) -> float:

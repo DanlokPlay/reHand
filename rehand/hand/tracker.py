@@ -16,6 +16,7 @@ class TrackedHand:
     confidence: float
     palm_x: float
     palm_y: float
+    near_frame_edge: bool = False
 
 
 def detection_score(handedness) -> float:
@@ -42,10 +43,65 @@ def zone_bounds(points: Iterable[tuple[float, float]]) -> tuple[float, float, fl
     )
 
 
-def inside_zone(hand_landmarks, points: Iterable[tuple[float, float]]) -> bool:
+def inside_zone(
+    hand_landmarks,
+    points: Iterable[tuple[float, float]],
+    margin: float = 0.0,
+) -> bool:
     left, right, top, bottom = zone_bounds(points)
     x, y = tracking_point(hand_landmarks)
-    return left <= x <= right and top <= y <= bottom
+    return (
+        left - margin <= x <= right + margin
+        and top - margin <= y <= bottom + margin
+    )
+
+
+EDGE_LANDMARK_INDICES = (0, 4, 5, 8, 9, 12, 13, 16, 17, 20)
+
+
+def near_physical_edge(
+    hand_landmarks,
+    margin: float = HAND_TUNING.physical_edge_margin,
+) -> bool:
+    try:
+        landmarks = hand_landmarks.landmark
+        return any(
+            point.x <= margin
+            or point.x >= 1.0 - margin
+            or point.y <= margin
+            or point.y >= 1.0 - margin
+            for point in (landmarks[index] for index in EDGE_LANDMARK_INDICES)
+        )
+    except (AttributeError, IndexError, TypeError):
+        return True
+
+
+class EdgeStabilityGate:
+    def __init__(self, recovery_seconds: float = HAND_TUNING.edge_recovery_seconds) -> None:
+        self.recovery_seconds = recovery_seconds
+        self.blocked = False
+        self.safe_since: Optional[float] = None
+
+    def reset(self) -> None:
+        self.blocked = False
+        self.safe_since = None
+
+    def update(self, near_edge: bool, now: Optional[float] = None) -> bool:
+        now = time.monotonic() if now is None else now
+        if near_edge:
+            self.blocked = True
+            self.safe_since = None
+            return False
+        if not self.blocked:
+            return True
+        if self.safe_since is None:
+            self.safe_since = now
+            return False
+        if now - self.safe_since < self.recovery_seconds:
+            return False
+        self.blocked = False
+        self.safe_since = None
+        return True
 
 
 def face_exclusion_boxes(face_results, tuning: HandTuning = HAND_TUNING):
@@ -98,10 +154,12 @@ class StableHandSelector:
         self.work_zone = tuple(work_zone)
         self.tuning = tuning
         self.last_position: Optional[tuple[float, float]] = None
+        self.velocity = (0.0, 0.0)
         self.last_seen_at = 0.0
 
     def reset(self) -> None:
         self.last_position = None
+        self.velocity = (0.0, 0.0)
         self.last_seen_at = 0.0
 
     def select(
@@ -113,13 +171,18 @@ class StableHandSelector:
     ) -> Optional[TrackedHand]:
         now = time.monotonic() if now is None else now
         handedness_values = tuple(handedness_values or ())
+        has_memory = (
+            self.last_position is not None
+            and now - self.last_seen_at <= self.tuning.hand_memory_seconds
+        )
         candidates: list[TrackedHand] = []
         for index, landmarks in enumerate(hands or ()):
             handedness = handedness_values[index] if index < len(handedness_values) else None
             score = detection_score(handedness)
             if score < self.tuning.minimum_detection_score:
                 continue
-            if not inside_zone(landmarks, self.work_zone):
+            zone_margin = self.tuning.zone_hysteresis if has_memory else 0.0
+            if not inside_zone(landmarks, self.work_zone, zone_margin):
                 continue
             if hand_over_face(landmarks, face_boxes, self.tuning):
                 continue
@@ -131,24 +194,44 @@ class StableHandSelector:
                     confidence=score,
                     palm_x=palm_x,
                     palm_y=palm_y,
+                    near_frame_edge=near_physical_edge(
+                        landmarks, self.tuning.physical_edge_margin
+                    ),
                 )
             )
 
         if not candidates:
-            if now - self.last_seen_at >= self.tuning.gesture_recovery_delay:
-                self.last_position = None
+            if now - self.last_seen_at > self.tuning.hand_memory_seconds:
+                self.reset()
             return None
 
-        if self.last_position is None:
+        if not has_memory or self.last_position is None:
             selected = max(candidates, key=lambda candidate: candidate.confidence)
         else:
             previous_x, previous_y = self.last_position
+            elapsed = max(0.0, min(self.tuning.hand_memory_seconds, now - self.last_seen_at))
+            predicted_x = previous_x + self.velocity[0] * elapsed
+            predicted_y = previous_y + self.velocity[1] * elapsed
             selected = min(
                 candidates,
                 key=lambda candidate: math.hypot(
-                    candidate.palm_x - previous_x, candidate.palm_y - previous_y
+                    candidate.palm_x - predicted_x, candidate.palm_y - predicted_y
                 ),
             )
+        if self.last_position is not None:
+            elapsed = max(1e-3, now - self.last_seen_at)
+            measured_vx = (selected.palm_x - self.last_position[0]) / elapsed
+            measured_vy = (selected.palm_y - self.last_position[1]) / elapsed
+            speed = math.hypot(measured_vx, measured_vy)
+            if speed > 3.0:
+                measured_vx *= 3.0 / speed
+                measured_vy *= 3.0 / speed
+            self.velocity = (
+                self.velocity[0] * 0.65 + measured_vx * 0.35,
+                self.velocity[1] * 0.65 + measured_vy * 0.35,
+            )
+        else:
+            self.velocity = (0.0, 0.0)
         self.last_position = (selected.palm_x, selected.palm_y)
         self.last_seen_at = now
         return selected

@@ -110,6 +110,7 @@ class HandController:
         now = time.monotonic() if now is None else now
         self._dt(now)
         self.state.hand_visible = False
+        self.state.edge_warning = False
         self.state.hand_confidence = 0.0
         self.state.current_gesture = "Пауза" if not self.state.enabled else "Поднимите руку"
         self.state.gesture_detail = "Покажите ладонь в рабочей области"
@@ -118,6 +119,30 @@ class HandController:
             commands.append(MouseCommand(CommandType.LEFT_UP))
             self.state.mouse_pressed = False
         self._reset_actions()
+        return commands
+
+    def set_edge_warning(
+        self,
+        confidence: float,
+        handedness: str,
+        release_actions: bool = False,
+        now: Optional[float] = None,
+    ) -> list[MouseCommand]:
+        now = time.monotonic() if now is None else now
+        self._dt(now)
+        commands: list[MouseCommand] = []
+        if release_actions:
+            if self.state.mouse_pressed:
+                commands.append(MouseCommand(CommandType.LEFT_UP))
+                self.state.mouse_pressed = False
+            self._reset_actions()
+        self.state.hand_visible = True
+        self.state.hand_confidence = confidence
+        self.state.selected_handedness = handedness
+        self.state.edge_warning = True
+        self.state.current_gesture = "Край камеры"
+        self.state.gesture_detail = "Верните руку в центр кадра"
+        self.state.gesture_color = (36, 191, 251)
         return commands
 
     def update(

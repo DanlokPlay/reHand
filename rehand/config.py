@@ -10,15 +10,12 @@ TARGET_HEIGHT = 720
 CAMERA_INDEX = 0
 CAMERA_PROFILE_PATH = Path("camera_profile.json")
 CAMERA_CANDIDATE_MODES = (
-    (3840, 2160),
-    (2560, 1440),
-    (1920, 1080),
-    (1600, 900),
     (1280, 720),
-    (1024, 768),
-    (800, 600),
+    (960, 540),
     (640, 480),
 )
+CAMERA_TARGET_FPS = 30
+CAMERA_MINIMUM_FPS = 24.0
 
 
 @dataclass(frozen=True)
@@ -42,6 +39,20 @@ class HandTuning:
     drag_confidence_activate: float = 0.78
     drag_confidence_release: float = 0.45
     gesture_recovery_delay: float = 0.22
+    hand_memory_seconds: float = 0.45
+    zone_hysteresis: float = 0.04
+    physical_edge_margin: float = 0.03
+    edge_recovery_seconds: float = 0.12
+    motion_history_seconds: float = 0.18
+    motion_history_size: int = 7
+    gesture_history_seconds: float = 0.32
+    click_confirmation_seconds: float = 0.07
+    action_confirmation_seconds: float = 0.10
+    physical_edge_margin: float = 0.03
+    edge_recovery_seconds: float = 0.12
+    motion_history_seconds: float = 0.18
+    motion_history_samples: int = 7
+    gesture_history_seconds: float = 0.32
     minimum_detection_score: float = 0.52
     face_filter_interval: float = 0.30
     face_overlap_ratio: float = 0.88

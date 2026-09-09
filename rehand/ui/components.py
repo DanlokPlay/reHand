@@ -40,9 +40,22 @@ def rounded_rectangle(image, rect, color, radius=14, thickness=-1) -> None:
 
 
 def translucent_panel(image, rect, color, alpha=0.82, radius=14, border=None) -> None:
-    overlay = image.copy()
-    rounded_rectangle(overlay, rect, color, radius, -1)
-    cv2.addWeighted(overlay, alpha, image, 1.0 - alpha, 0, image)
+    x1, y1, x2, y2 = map(int, rect)
+    image_height, image_width = image.shape[:2]
+    clipped_x1, clipped_y1 = max(0, x1), max(0, y1)
+    clipped_x2, clipped_y2 = min(image_width - 1, x2), min(image_height - 1, y2)
+    if clipped_x1 > clipped_x2 or clipped_y1 > clipped_y2:
+        return
+    target = image[clipped_y1 : clipped_y2 + 1, clipped_x1 : clipped_x2 + 1]
+    overlay = target.copy()
+    local_rect = (
+        x1 - clipped_x1,
+        y1 - clipped_y1,
+        x2 - clipped_x1,
+        y2 - clipped_y1,
+    )
+    rounded_rectangle(overlay, local_rect, color, radius, -1)
+    cv2.addWeighted(overlay, alpha, target, 1.0 - alpha, 0, target)
     if border is not None:
         rounded_rectangle(image, rect, border, radius, 1)
 

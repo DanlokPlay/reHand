@@ -59,3 +59,18 @@ def test_two_short_pinches_emit_exactly_two_clicks():
 
     commands = first + second
     assert [command.type for command in commands] == [CommandType.CLICK, CommandType.CLICK]
+
+
+def test_edge_warning_releases_drag_without_disabling_control():
+    controller = HandController()
+    controller.state.mouse_pressed = True
+    commands = controller.set_edge_warning(
+        confidence=0.9,
+        handedness="Right",
+        release_actions=True,
+        now=1.0,
+    )
+    assert [command.type for command in commands] == [CommandType.LEFT_UP]
+    assert controller.state.enabled
+    assert controller.state.edge_warning
+    assert not controller.state.mouse_pressed

@@ -16,17 +16,22 @@ from .gaze import heatmap as gaze_heatmap
 from .gaze import tracker as gaze_tracker
 from .gaze.core import *  # Existing gaze/heatmap behavior is preserved during extraction.
 from .hand.controller import CommandType, HandController
-from .hand.cursor import AdaptiveCursorSmoother, CursorMapper, ScreenRect
-from .hand.gestures import observe_gestures
-from .hand.tracker import StableHandSelector, face_exclusion_boxes
+from .hand.cursor import AdaptiveCursorSmoother, CursorMapper, MotionHistory, ScreenRect
+from .hand.gestures import GestureHistory, observe_gestures
+from .hand.tracker import (
+    EdgeStabilityGate,
+    StableHandSelector,
+    face_exclusion_boxes,
+)
 from .mouse import MouseController
+from .performance import FrameRateMeter
 from .state import AppMode, CameraStatus, DashboardState, StartupStage
 from .ui import DashboardRenderer, LoadingRenderer
 from .ui.legacy_panels import CursorControlPanel, HeatmapControlPanel
 from .window import WindowController
 
 
-HAND_POINTS_DEFAULT = [(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)]
+HAND_POINTS_DEFAULT = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)]
 
 window: WindowController
 loading_renderer: LoadingRenderer
@@ -82,8 +87,12 @@ space_key_pressed = False
 
 def initialize_mediapipe():
     hand_model = mp.solutions.hands.Hands(
-        max_num_hands=2,
-        model_complexity=1,
+        # Cursor control intentionally follows one hand. Asking MediaPipe for a
+        # second hand costs about 5 ms per frame on the target machine.
+        max_num_hands=1,
+        # The lite landmark model leaves CPU time for temporal stabilization
+        # and the dashboard; the latter removes the jitter it would otherwise expose.
+        model_complexity=0,
         min_detection_confidence=0.58,
         min_tracking_confidence=0.50,
     )
@@ -407,11 +416,16 @@ def run() -> int:
     gaze_heatmap.initialize_heatmap()
 
     cv2.setMouseCallback(WINDOW_NAME, on_mouse, param=[None])
-    last_frame_at = time.monotonic()
+    fps_meter = FrameRateMeter()
+    fps_meter.reset(time.monotonic())
     processing_fps = 0.0
+    measured_mode = current_mode
     cached_face_boxes = []
     last_face_filter_at = 0.0
-    last_hand_seen_at = time.monotonic()
+    last_safe_hand_at = time.monotonic()
+    edge_gate = EdgeStabilityGate()
+    motion_history = MotionHistory()
+    gesture_history = GestureHistory()
     camera_failures = 0
     face_results = None
 
@@ -435,19 +449,21 @@ def run() -> int:
                     break
                 hands, draw_utils, face_mesh, pose, mp_pose = models
                 camera_failures = 0
+                fps_meter.reset(time.monotonic())
+                motion_history.reset()
+                gesture_history.reset()
+                edge_gate.reset()
                 continue
             camera_failures = 0
             frame_started_at = time.monotonic()
-            dt = max(1e-6, frame_started_at - last_frame_at)
-            last_frame_at = frame_started_at
-            instant_fps = 1.0 / dt
-            processing_fps = instant_fps if processing_fps == 0.0 else processing_fps * 0.90 + instant_fps * 0.10
+            if current_mode != measured_mode:
+                measured_mode = current_mode
+                fps_meter.reset(frame_started_at)
+            processing_fps = fps_meter.tick(frame_started_at)
             camera_height, camera_width = raw_image.shape[:2]
-            image = resize_image(raw_image, TARGET_WIDTH, TARGET_HEIGHT)
-            imageRGB = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            cv2.setMouseCallback(WINDOW_NAME, on_mouse, param=[image])
 
             if current_mode == "hand":
+                cv2.setMouseCallback(WINDOW_NAME, on_mouse, param=[raw_image])
                 hand_rgb = cv2.cvtColor(raw_image, cv2.COLOR_BGR2RGB)
                 hand_results = hands.process(hand_rgb)
                 now = time.monotonic()
@@ -462,32 +478,62 @@ def run() -> int:
                     now,
                 )
                 if selected is not None:
-                    last_hand_seen_at = now
-                    observation = observe_gestures(
-                        selected.landmarks,
-                        already_pressed=hand_controller.pinch_was_pressed,
-                        dragging=hand_controller.pinch_dragging,
-                    )
-                    commands = hand_controller.update(
-                        observation,
-                        confidence=selected.confidence,
-                        handedness=selected.handedness,
-                        now=now,
-                    )
-                    _execute_commands(commands)
-                    if hand_controller.pointer_motion_allowed:
-                        target_x, target_y = cursor_mapper.map(selected.landmarks)
-                        movement_scale = 0.28 if observation.pinch_ready or observation.pinch_pressed else 1.0
-                        position = cursor_smoother.update(target_x, target_y, now, movement_scale)
-                        if position is not None:
-                            mouse_controller.move_to(*position)
                     shown_landmarks = selected.landmarks
+                    edge_safe = edge_gate.update(selected.near_frame_edge, now)
+                    if edge_safe:
+                        last_safe_hand_at = now
+                        hand_controller.state.edge_warning = False
+                        raw_observation = observe_gestures(
+                            selected.landmarks,
+                            already_pressed=hand_controller.pinch_was_pressed,
+                            dragging=hand_controller.pinch_dragging,
+                        )
+                        observation = gesture_history.update(raw_observation, now)
+                        commands = hand_controller.update(
+                            observation,
+                            confidence=selected.confidence,
+                            handedness=selected.handedness,
+                            now=now,
+                        )
+                        _execute_commands(commands)
+                        if hand_controller.pointer_motion_allowed:
+                            stable_x, stable_y = motion_history.update(
+                                selected.palm_x, selected.palm_y, now
+                            )
+                            target_x, target_y = cursor_mapper.map_point(stable_x, stable_y)
+                            movement_scale = (
+                                0.28
+                                if observation.pinch_ready or observation.pinch_pressed
+                                else 1.0
+                            )
+                            position = cursor_smoother.update(
+                                target_x, target_y, now, movement_scale
+                            )
+                            if position is not None:
+                                mouse_controller.move_to(*position)
+                    else:
+                        gesture_history.reset()
+                        commands = hand_controller.set_edge_warning(
+                            selected.confidence,
+                            selected.handedness,
+                            release_actions=(
+                                now - last_safe_hand_at
+                                >= HAND_TUNING.gesture_recovery_delay
+                            ),
+                            now=now,
+                        )
+                        _execute_commands(commands)
                 else:
                     hand_controller.state.hand_visible = False
                     hand_controller.state.hand_confidence = 0.0
+                    hand_controller.state.edge_warning = False
                     shown_landmarks = None
-                    if now - last_hand_seen_at >= HAND_TUNING.gesture_recovery_delay:
+                    if now - last_safe_hand_at >= HAND_TUNING.gesture_recovery_delay:
                         _execute_commands(hand_controller.set_hand_missing(now))
+                        gesture_history.reset()
+                    if now - last_safe_hand_at >= HAND_TUNING.hand_memory_seconds:
+                        motion_history.reset()
+                        edge_gate.reset()
 
                 dashboard_state.mode = AppMode.HAND
                 dashboard_state.camera = camera_service.status
@@ -504,6 +550,9 @@ def run() -> int:
                     now,
                 )
             elif current_mode in ["heatmap", "cursor"]:
+                image = resize_image(raw_image, TARGET_WIDTH, TARGET_HEIGHT)
+                imageRGB = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                cv2.setMouseCallback(WINDOW_NAME, on_mouse, param=[image])
                 face_results = face_mesh.process(imageRGB)
                 if calibrator.calibrating:
                     if calibrator.partial_calibration_mode:

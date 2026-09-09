@@ -40,6 +40,9 @@ class DashboardRenderer:
         self.toast_animation = AnimatedValue()
         self.hit_regions: dict[str, tuple[int, int, int, int]] = {}
         self._source_size = (width, height)
+        self._base_canvas = np.full(
+            (self.height, self.width, 3), THEME.background, dtype=np.uint8
+        )
 
     @property
     def stage_rect(self) -> tuple[int, int, int, int]:
@@ -54,14 +57,14 @@ class DashboardRenderer:
         now: float | None = None,
     ):
         now = time.monotonic() if now is None else now
-        canvas = np.full((self.height, self.width, 3), THEME.background, dtype=np.uint8)
+        canvas = self._base_canvas.copy()
         stage_left, stage_top, stage_right, stage_bottom = self.stage_rect
         stage_width, stage_height = stage_right - stage_left, stage_bottom - stage_top
         self._source_size = (frame.shape[1], frame.shape[0])
         camera = cover_resize(frame, stage_width, stage_height)
-        canvas[stage_top:stage_bottom, stage_left:stage_right] = camera
-        shade = np.full_like(camera, (18, 12, 5))
-        canvas[stage_top:stage_bottom, stage_left:stage_right] = cv2.addWeighted(camera, 0.82, shade, 0.18, 0)
+        shaded_camera = cv2.convertScaleAbs(camera, alpha=0.82)
+        cv2.add(shaded_camera, (3, 2, 1, 0), shaded_camera)
+        canvas[stage_top:stage_bottom, stage_left:stage_right] = shaded_camera
 
         self.pause_animation.set_target(0.0 if state.hand.enabled else 1.0)
         pause_alpha = self.pause_animation.update(now)
@@ -73,7 +76,7 @@ class DashboardRenderer:
             )
 
         self._draw_header(canvas, state)
-        self._draw_work_zone(canvas, work_zone)
+        self._draw_work_zone(canvas, work_zone, state.hand.edge_warning)
         self.hand_animation.set_target(1.0 if hand_landmarks is not None else 0.0)
         self.hand_animation.update(now)
         if hand_landmarks is not None and state.show_landmarks:
@@ -106,12 +109,12 @@ class DashboardRenderer:
             start_x += width
         self.text.draw(image, "F — весь экран   H — скрыть панель   Esc — выход", (self.width - 360, 23), 11, THEME.subtle)
 
-    def _draw_work_zone(self, image, points) -> None:
+    def _draw_work_zone(self, image, points, edge_warning: bool = False) -> None:
         mapped = [self._normalized_to_screen(point[0], point[1]) for point in points]
         xs = [point[0] for point in mapped]
         ys = [point[1] for point in mapped]
         left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
-        color = (112, 108, 56)
+        color = THEME.warning if edge_warning else (112, 108, 56)
         length, gap = 10, 7
         for x in range(left, right, length + gap):
             cv2.line(image, (x, top), (min(x + length, right), top), color, 1, cv2.LINE_AA)
@@ -120,7 +123,15 @@ class DashboardRenderer:
             cv2.line(image, (left, y), (left, min(y + length, bottom)), color, 1, cv2.LINE_AA)
             cv2.line(image, (right, y), (right, min(y + length, bottom)), color, 1, cv2.LINE_AA)
         translucent_panel(image, (left + 14, top - 11, left + 132, top + 10), THEME.panel, 0.82, 10)
-        self.text.draw(image, "РАБОЧАЯ ЗОНА", (left + 23, top - 7), 9, THEME.muted, True)
+        label = "ВЕРНИТЕ РУКУ В ЦЕНТР" if edge_warning else "ЗОНА УПРАВЛЕНИЯ"
+        self.text.draw(
+            image,
+            label,
+            (left + 23, top - 7),
+            9,
+            THEME.warning if edge_warning else THEME.muted,
+            True,
+        )
 
     def _normalized_to_screen(self, x: float, y: float) -> tuple[int, int]:
         stage_left, stage_top, stage_right, stage_bottom = self.stage_rect
@@ -168,7 +179,8 @@ class DashboardRenderer:
         cv2.circle(image, (36, 94), 5, color, -1, cv2.LINE_AA)
         label = "Управление активно" if state.hand.enabled else "Управление на паузе"
         self.text.draw(image, label, (49, 84), 12, THEME.text, True)
-        resolution = f"{state.camera.width}×{state.camera.height} · {state.processing_fps:.0f} FPS"
+        fps_text = f"{state.processing_fps:.0f} FPS" if state.processing_fps > 0 else "— FPS"
+        resolution = f"{state.camera.width}×{state.camera.height} · {fps_text}"
         width = 182
         rect = (self.width - self.SIDEBAR_WIDTH - width - 18, 76, self.width - self.SIDEBAR_WIDTH - 18, 112)
         translucent_panel(image, rect, THEME.panel, 0.82, 18, THEME.border)
@@ -188,7 +200,7 @@ class DashboardRenderer:
         top = int(300 + (1.0 - alpha) * 14)
         rect = (center_x - width // 2, top, center_x + width // 2, top + height)
         translucent_panel(image, rect, THEME.panel, 0.88 * alpha, 18, THEME.border)
-        icon = "V" if state.hand.v_progress > 0 else "●"
+        icon = "!" if state.hand.edge_warning else "V" if state.hand.v_progress > 0 else "●"
         self.text.draw(image, icon, (rect[0] + 18, top + 19), 24, state.hand.gesture_color, True)
         self.text.draw(image, state.hand.current_gesture, (rect[0] + 62, top + 14), 16, THEME.text, True)
         self.text.draw(image, state.hand.gesture_detail, (rect[0] + 62, top + 41), 11, THEME.muted)
@@ -222,15 +234,34 @@ class DashboardRenderer:
         self.text.draw(image, "СОСТОЯНИЕ", (x, 84), 10, THEME.subtle, True)
         state_rect = (x, 108, self.width - 18, 174)
         translucent_panel(image, state_rect, THEME.surface, 0.95, 15, THEME.border)
-        color = THEME.success if state.hand.enabled else THEME.warning
+        color = (
+            THEME.warning
+            if state.hand.edge_warning
+            else THEME.success if state.hand.enabled else THEME.warning
+        )
         cv2.circle(image, (x + 18, 130), 5, color, -1, cv2.LINE_AA)
-        self.text.draw(image, "Включено" if state.hand.enabled else "Пауза", (x + 32, 119), 14, THEME.text, True)
-        self.text.draw(image, "Курсор следует за рукой" if state.hand.enabled else "Покажите V для включения", (x + 18, 146), 10, THEME.muted)
+        status_label = (
+            "У края камеры"
+            if state.hand.edge_warning
+            else "Включено" if state.hand.enabled else "Пауза"
+        )
+        status_detail = (
+            "Верните руку в центр"
+            if state.hand.edge_warning
+            else "Курсор следует за рукой"
+            if state.hand.enabled
+            else "Покажите V для включения"
+        )
+        self.text.draw(image, status_label, (x + 32, 119), 14, THEME.text, True)
+        self.text.draw(image, status_detail, (x + 18, 146), 10, THEME.muted)
 
         self.text.draw(image, "ДИАГНОСТИКА", (x, 196), 10, THEME.subtle, True)
         values = (
             ("КАМЕРА", f"{state.camera.height}p" if state.camera.height else "—"),
-            ("ЧАСТОТА", f"{state.processing_fps:.0f} FPS"),
+            (
+                "ЧАСТОТА",
+                f"{state.processing_fps:.0f} FPS" if state.processing_fps > 0 else "— FPS",
+            ),
             ("РУКА", f"{state.hand.hand_confidence * 100:.0f}%" if state.hand.hand_visible else "—"),
             ("ЗАДЕРЖКА", f"{state.latency_ms:.0f} мс"),
         )

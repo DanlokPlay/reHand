@@ -41,6 +41,7 @@ class HandControlState:
     v_progress: float = 0.0
     hand_confidence: float = 0.0
     hand_visible: bool = False
+    edge_warning: bool = False
     selected_handedness: str = ""
     last_action_at: float = 0.0
 
