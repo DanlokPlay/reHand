@@ -14,8 +14,9 @@ class AppMode(str, Enum):
 class StartupStage(str, Enum):
     STARTING = "Запуск приложения"
     CAMERA = "Подключаем камеру"
-    RESOLUTION = "Проверяем скорость"
-    MODELS = "Настраиваем распознавание"
+    FIRST_FRAME = "Получаем первый кадр"
+    RESOLUTION = "Проверяем частоту и задержку"
+    MODELS = "Запускаем распознавание руки"
     READY = "Готово"
     ERROR = "Ошибка запуска"
 
@@ -29,6 +30,12 @@ class CameraStatus:
     height: int = 0
     fps: float = 0.0
     used_cached_profile: bool = False
+    device_id: str = ""
+    device_name: str = ""
+    backend: int = 0
+    warning: Optional[str] = None
+    last_frame_sequence: int = 0
+    last_frame_at: float = 0.0
 
 
 @dataclass

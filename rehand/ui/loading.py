@@ -85,6 +85,7 @@ class LoadingRenderer:
 
         stages = (
             StartupStage.CAMERA,
+            StartupStage.FIRST_FRAME,
             StartupStage.RESOLUTION,
             StartupStage.MODELS,
             StartupStage.READY,
@@ -92,13 +93,13 @@ class LoadingRenderer:
         stage_index = stages.index(stage) if stage in stages else -1
         line_y = top + 316
         for index, item in enumerate(stages):
-            x = left + 54 + index * 138
+            x = left + 44 + index * 103
             completed = index < stage_index or stage == StartupStage.READY
             current = index == stage_index
             color = THEME.success if completed else THEME.accent if current else THEME.border
             cv2.circle(canvas, (x, line_y), 5, color, -1, cv2.LINE_AA)
             if index < len(stages) - 1:
-                cv2.line(canvas, (x + 7, line_y), (x + 128, line_y), THEME.border, 2, cv2.LINE_AA)
+                cv2.line(canvas, (x + 7, line_y), (x + 94, line_y), THEME.border, 2, cv2.LINE_AA)
         self.hit_regions = {}
         return canvas
 

@@ -3,92 +3,75 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 
 import cv2
 
-from .config import (
+from ..config import (
     CAMERA_CANDIDATE_MODES,
     CAMERA_INDEX,
     CAMERA_MINIMUM_FPS,
     CAMERA_PROFILE_PATH,
     CAMERA_TARGET_FPS,
 )
-from .state import CameraStatus, StartupStage
+from ..state import CameraStatus, StartupStage
+from .models import CameraCandidate, CameraProfile, CapturedFrame
+from .profiles import camera_backend_order, choose_camera_candidate
 
 
 ProgressCallback = Callable[[StartupStage], None]
 
 
-@dataclass(frozen=True)
-class CameraProfile:
-    device_index: int
-    backend: int
-    fourcc: str
-    width: int
-    height: int
-    requested_fps: int
-    measured_fps: float
+class LatestFrameBuffer:
+    """A one-slot thread-safe buffer that never applies backpressure."""
 
+    def __init__(self) -> None:
+        self._condition = threading.Condition(threading.RLock())
+        self._latest: CapturedFrame | None = None
+        self._sequence = 0
+        self._closed = False
 
-@dataclass(frozen=True)
-class CameraCandidate:
-    backend: int
-    fourcc: str
-    width: int
-    height: int
-    requested_fps: int
-    measured_fps: float
+    def reset(self) -> None:
+        with self._condition:
+            self._latest = None
+            self._sequence = 0
+            self._closed = False
+            self._condition.notify_all()
 
+    def publish(self, image, timestamp: float | None = None) -> CapturedFrame:
+        timestamp = time.monotonic() if timestamp is None else float(timestamp)
+        with self._condition:
+            self._sequence += 1
+            packet = CapturedFrame(self._sequence, timestamp, image)
+            self._latest = packet
+            self._condition.notify_all()
+            return packet
 
-def camera_backend_order(profile: Optional[CameraProfile] = None) -> tuple[int, ...]:
-    order: list[int] = []
-    if profile and profile.measured_fps >= CAMERA_MINIMUM_FPS:
-        order.append(profile.backend)
-    for backend in (cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY):
-        if backend not in order:
-            order.append(backend)
-    return tuple(order)
+    def latest(
+        self,
+        after_sequence: int = 0,
+        timeout: float = 0.0,
+    ) -> CapturedFrame | None:
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._condition:
+            while (
+                not self._closed
+                and (self._latest is None or self._latest.sequence <= after_sequence)
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._condition.wait(remaining)
+            if self._latest is None or self._latest.sequence <= after_sequence:
+                return None
+            return self._latest
 
-
-def choose_camera_candidate(
-    candidates: Iterable[CameraCandidate],
-    minimum_fps: float = CAMERA_MINIMUM_FPS,
-) -> Optional[CameraCandidate]:
-    """Keep backend/mode priority when fast enough, otherwise use the fastest fallback."""
-    candidates = tuple(candidates)
-    for candidate in candidates:
-        if candidate.measured_fps >= minimum_fps:
-            return candidate
-    if not candidates:
-        return None
-    return max(
-        candidates,
-        key=lambda candidate: (
-            candidate.measured_fps,
-            candidate.width * candidate.height,
-        ),
-    )
-
-
-def choose_best_resolution(
-    attempts: Iterable[tuple[int, int, int, int]],
-) -> tuple[int, int]:
-    """Select an exact requested mode first, otherwise the largest actual frame."""
-    best = (0, 0)
-    best_pixels = 0
-    for requested_width, requested_height, actual_width, actual_height in attempts:
-        if actual_width <= 0 or actual_height <= 0:
-            continue
-        if (actual_width, actual_height) == (requested_width, requested_height):
-            return actual_width, actual_height
-        pixels = actual_width * actual_height
-        if pixels > best_pixels:
-            best = (actual_width, actual_height)
-            best_pixels = pixels
-    return best
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._condition.notify_all()
 
 
 class CameraService:
@@ -97,19 +80,24 @@ class CameraService:
         device_index: int = CAMERA_INDEX,
         profile_path: Path = CAMERA_PROFILE_PATH,
         candidate_modes: tuple[tuple[int, int], ...] = CAMERA_CANDIDATE_MODES,
+        device_id: str = "",
+        device_name: str = "",
+        preferred_backend: int | None = None,
     ) -> None:
         self.device_index = device_index
+        self.device_id = device_id
+        self.device_name = device_name
+        self.preferred_backend = preferred_backend
         self.profile_path = Path(profile_path)
         self.candidate_modes = candidate_modes
         self.capture: Optional[cv2.VideoCapture] = None
         self.status = CameraStatus()
         self._prefetched_frame = None
+        self._prefetched_timestamp = 0.0
         self._lock = threading.RLock()
-        self._frame_ready = threading.Condition(self._lock)
         self._reader_thread: Optional[threading.Thread] = None
         self._reader_stop = threading.Event()
-        self._latest_frame = None
-        self._frame_sequence = 0
+        self._buffer = LatestFrameBuffer()
         self._delivered_sequence = 0
 
     def _notify(self, stage: StartupStage, callback: Optional[ProgressCallback]) -> None:
@@ -122,7 +110,10 @@ class CameraService:
         try:
             data = json.loads(self.profile_path.read_text(encoding="utf-8"))
             profile = CameraProfile(**data)
-            if profile.device_index != self.device_index:
+            if self.device_id:
+                if profile.device_id and profile.device_id != self.device_id:
+                    return None
+            elif profile.device_index != self.device_index:
                 return None
             return profile
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -165,11 +156,13 @@ class CameraService:
         warmup_count = 3
         for index in range(warmup_count + max(3, sample_count)):
             ok, frame = capture.read()
+            captured_at = time.monotonic()
             if not ok or frame is None:
                 continue
             if index >= warmup_count:
-                timestamps.append(time.perf_counter())
+                timestamps.append(captured_at)
             self._prefetched_frame = frame
+            self._prefetched_timestamp = captured_at
             actual_height, actual_width = frame.shape[:2]
         measured_fps = 0.0
         if len(timestamps) >= 3:
@@ -194,6 +187,10 @@ class CameraService:
                 height=candidate.height,
                 requested_fps=candidate.requested_fps,
                 measured_fps=candidate.measured_fps,
+                device_id=self.device_id,
+                device_name=self.device_name,
+                read_success_ratio=candidate.read_success_ratio,
+                frame_age_p95_ms=candidate.frame_age_p95_ms,
             )
         )
         self.status = CameraStatus(
@@ -203,16 +200,24 @@ class CameraService:
             height=candidate.height,
             fps=candidate.measured_fps,
             used_cached_profile=used_cached_profile,
+            device_id=self.device_id,
+            device_name=self.device_name or f"Камера {self.device_index + 1}",
+            backend=candidate.backend,
         )
         self._start_reader(capture)
         return self.status
 
     def _start_reader(self, capture: cv2.VideoCapture) -> None:
         self._reader_stop.clear()
-        with self._frame_ready:
-            self._latest_frame = None
-            self._frame_sequence = 0
-            self._delivered_sequence = 0
+        self._buffer.reset()
+        self._delivered_sequence = 0
+        if self._prefetched_frame is not None:
+            self._buffer.publish(
+                self._prefetched_frame,
+                self._prefetched_timestamp or time.monotonic(),
+            )
+            self._prefetched_frame = None
+            self._prefetched_timestamp = 0.0
         self._reader_thread = threading.Thread(
             target=self._reader_loop,
             args=(capture,),
@@ -223,38 +228,34 @@ class CameraService:
 
     def _reader_loop(self, capture: cv2.VideoCapture) -> None:
         while not self._reader_stop.is_set():
-            with self._frame_ready:
-                while (
-                    self._frame_sequence > self._delivered_sequence
-                    and not self._reader_stop.is_set()
-                ):
-                    self._frame_ready.wait(timeout=0.10)
-            if self._reader_stop.is_set():
-                break
             ok, frame = capture.read()
+            captured_at = time.monotonic()
             if self._reader_stop.is_set():
                 break
             if not ok or frame is None:
-                with self._frame_ready:
-                    self._frame_ready.notify_all()
-                time.sleep(0.01)
+                time.sleep(0.005)
                 continue
-            with self._frame_ready:
-                self._latest_frame = frame
-                self._frame_sequence += 1
-                self._frame_ready.notify_all()
+            packet = self._buffer.publish(frame, captured_at)
+            with self._lock:
+                self.status.last_frame_sequence = packet.sequence
+                self.status.last_frame_at = packet.timestamp
 
     def open(self, callback: Optional[ProgressCallback] = None) -> CameraStatus:
         self.close()
         self._notify(StartupStage.CAMERA, callback)
         profile = self._load_profile()
-        backend_order = camera_backend_order(profile)
-        self._notify(StartupStage.RESOLUTION, callback)
+        backend_order = list(camera_backend_order(profile))
+        if self.preferred_backend is not None:
+            backend_order = [self.preferred_backend] + [
+                item for item in backend_order if item != self.preferred_backend
+            ]
+        self._notify(StartupStage.FIRST_FRAME, callback)
         attempts: list[CameraCandidate] = []
         for backend in backend_order:
             capture = self._open_capture(backend)
             if capture is None:
                 continue
+            self._notify(StartupStage.RESOLUTION, callback)
             modes: list[tuple[int, int, int, str, bool]] = []
             if profile and profile.backend == backend:
                 modes.append(
@@ -267,9 +268,10 @@ class CameraService:
                     )
                 )
             for width, height in self.candidate_modes:
-                mode = (width, height, CAMERA_TARGET_FPS, "MJPG", False)
-                if mode[:2] not in [existing[:2] for existing in modes]:
-                    modes.append(mode)
+                for requested_fps in (60, CAMERA_TARGET_FPS):
+                    mode = (width, height, requested_fps, "MJPG", False)
+                    if mode[:4] not in [existing[:4] for existing in modes]:
+                        modes.append(mode)
 
             for width, height, requested_fps, fourcc, cached in modes:
                 actual_width, actual_height, measured_fps = self._apply_mode(
@@ -288,10 +290,15 @@ class CameraService:
                     height=actual_height,
                     requested_fps=requested_fps,
                     measured_fps=measured_fps,
+                    device_index=self.device_index,
+                    device_id=self.device_id,
+                    device_name=self.device_name,
                 )
                 attempts.append(candidate)
-                if measured_fps >= CAMERA_MINIMUM_FPS:
-                    return self._activate(capture, candidate, cached)
+                if cached and measured_fps >= CAMERA_MINIMUM_FPS:
+                    return self._activate(capture, candidate, True)
+                if measured_fps >= max(CAMERA_MINIMUM_FPS, requested_fps * 0.70):
+                    return self._activate(capture, candidate, False)
             capture.release()
 
         selected = choose_camera_candidate(attempts)
@@ -323,6 +330,9 @@ class CameraService:
             height=actual_height,
             requested_fps=selected.requested_fps,
             measured_fps=measured_fps,
+            device_index=self.device_index,
+            device_id=self.device_id,
+            device_name=self.device_name,
         )
         if actual_width <= 0 or actual_height <= 0:
             capture.release()
@@ -331,33 +341,32 @@ class CameraService:
                 error="Камера подключена, но не удалось получить изображение.",
             )
             return self.status
-        return self._activate(capture, fallback)
+        status = self._activate(capture, fallback)
+        status.warning = "Профиль камеры нестабилен; выбран лучший доступный."
+        return status
+
+    def read_latest(
+        self,
+        after_sequence: int = 0,
+        timeout: float = 0.20,
+    ) -> CapturedFrame | None:
+        return self._buffer.latest(after_sequence, timeout)
 
     def read(self, timeout: float = 0.20):
-        with self._frame_ready:
-            if self._prefetched_frame is not None:
-                frame = self._prefetched_frame
-                self._prefetched_frame = None
-                return True, frame
-            capture = self.capture
-            if capture is None or not capture.isOpened():
-                return False, None
-            if self._frame_sequence <= self._delivered_sequence:
-                self._frame_ready.wait(timeout=max(0.0, timeout))
-            if self._frame_sequence <= self._delivered_sequence or self._latest_frame is None:
-                return False, None
-            self._delivered_sequence = self._frame_sequence
-            self._frame_ready.notify_all()
-            return True, self._latest_frame
+        packet = self.read_latest(self._delivered_sequence, timeout)
+        if packet is None:
+            return False, None
+        self._delivered_sequence = packet.sequence
+        return True, packet.image
 
     def close(self) -> None:
         self._reader_stop.set()
-        with self._frame_ready:
+        self._buffer.close()
+        with self._lock:
             capture, self.capture = self.capture, None
             reader, self._reader_thread = self._reader_thread, None
             self._prefetched_frame = None
-            self._latest_frame = None
-            self._frame_ready.notify_all()
+            self._prefetched_timestamp = 0.0
         if reader is not None and reader is not threading.current_thread():
             reader.join(timeout=0.5)
         if capture is not None:
