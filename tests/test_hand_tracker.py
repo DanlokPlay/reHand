@@ -11,9 +11,9 @@ from .helpers import Handedness, translated, v_hand
 ZONE = ((0.2, 0.1), (0.8, 0.1), (0.8, 0.9), (0.2, 0.9))
 
 
-def test_selector_rejects_hand_outside_work_zone():
+def test_selector_accepts_hand_across_full_physical_frame():
     selector = StableHandSelector(ZONE)
-    assert selector.select([translated(v_hand(), 0.5)], [Handedness()], now=0.0) is None
+    assert selector.select([translated(v_hand(), 0.4)], [Handedness()], now=0.0) is not None
 
 
 def test_selector_stays_with_nearest_hand_when_second_appears():
@@ -29,7 +29,7 @@ def test_selector_stays_with_nearest_hand_when_second_appears():
     assert selected.handedness == "Right"
 
 
-def test_selected_hand_is_retained_in_zone_hysteresis():
+def test_selected_hand_is_retained_outside_old_zone():
     selector = StableHandSelector(ZONE)
     hand = v_hand()
     palm_x = (hand.landmark[0].x + hand.landmark[9].x) / 2
@@ -39,13 +39,13 @@ def test_selected_hand_is_retained_in_zone_hysteresis():
     assert selector.select([just_outside], [Handedness()], now=0.1) is not None
 
 
-def test_new_hand_cannot_enter_through_hysteresis_band():
+def test_new_hand_can_enter_outside_old_zone():
     selector = StableHandSelector(ZONE)
     hand = v_hand()
     palm_x = (hand.landmark[0].x + hand.landmark[9].x) / 2
     assert selector.select(
         [translated(hand, 0.82 - palm_x)], [Handedness()], now=0.0
-    ) is None
+    ) is not None
 
 
 def test_selector_forgets_hand_after_memory_window():

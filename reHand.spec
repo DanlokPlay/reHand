@@ -10,12 +10,15 @@ mediapipe_hiddenimports = [
     for module in collect_submodules("mediapipe.python.solutions")
     if not module.endswith("_test")
 ]
+mediapipe_hiddenimports.append("mediapipe.tasks.python.vision.hand_landmarker")
+mediapipe_hiddenimports.append("cv2_enumerate_cameras")
+runtime_datas = [("assets/hand_landmarker.task", "assets")]
 
 a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=mediapipe_binaries,
-    datas=mediapipe_datas,
+    datas=mediapipe_datas + runtime_datas,
     hiddenimports=mediapipe_hiddenimports,
     hookspath=[],
     hooksconfig={},

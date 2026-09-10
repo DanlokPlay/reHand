@@ -10,8 +10,8 @@ class FrameRateMeter:
     def __init__(
         self,
         window_seconds: float = 1.0,
-        minimum_samples: int = 8,
-        warmup_seconds: float = 0.4,
+        minimum_samples: int = 11,
+        warmup_seconds: float = 0.5,
     ) -> None:
         self.window_seconds = max(0.1, float(window_seconds))
         self.minimum_samples = max(2, int(minimum_samples))
@@ -40,4 +40,3 @@ class FrameRateMeter:
         if elapsed <= 1e-6:
             return 0.0
         return (len(self._timestamps) - 1) / elapsed
-

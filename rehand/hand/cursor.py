@@ -255,6 +255,31 @@ class RelativeCursorMapper:
             float(self.screen.left),
             float(self.screen.left + max(0, self.screen.width - 1)),
         )
+
+    def seed_absolute(
+        self,
+        pose: PalmPose,
+        frame_width: int,
+        frame_height: int,
+    ) -> tuple[int, int]:
+        normalized_x = clamp(pose.x / max(1.0, float(frame_width)), 0.0, 1.0)
+        normalized_y = clamp(pose.y / max(1.0, float(frame_height)), 0.0, 1.0)
+        if self.inverse_x:
+            normalized_x = 1.0 - normalized_x
+        self.cursor_x = self.screen.left + normalized_x * max(0, self.screen.width - 1)
+        self.cursor_y = self.screen.top + normalized_y * max(0, self.screen.height - 1)
+        self._clamp_cursor()
+        self.previous_pose = pose
+        self.pending_x = 0.0
+        self.pending_y = 0.0
+        self.output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
+        return self.output
+
+    def reanchor(self, pose: PalmPose) -> None:
+        """Keep the system cursor still while accepting a corrected hand pose."""
+        self.previous_pose = pose
+        self.pending_x = 0.0
+        self.pending_y = 0.0
         self.cursor_y = clamp(
             self.cursor_y,
             float(self.screen.top),

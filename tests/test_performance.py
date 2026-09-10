@@ -25,3 +25,9 @@ def test_frame_rate_meter_reset_requires_new_warmup():
     meter.reset(2.0)
     assert meter.tick(2.01) == 0.0
 
+
+def test_default_meter_requires_half_second_and_ten_intervals():
+    meter = FrameRateMeter()
+    for index in range(10):
+        assert meter.tick(index * 0.05) == 0.0
+    assert meter.tick(0.50) > 0.0

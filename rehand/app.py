@@ -9,20 +9,22 @@ import mediapipe as mp
 import numpy as np
 from screeninfo import get_monitors
 
-from .camera import AsyncCameraLoader, CameraService
+from .camera import (
+    AsyncCameraLoader,
+    CameraDevice,
+    CameraService,
+    enumerate_camera_devices,
+)
 from .config import HAND_TUNING, TARGET_HEIGHT, TARGET_WIDTH, WINDOW_NAME
 from .gaze import core as gaze_core
 from .gaze import heatmap as gaze_heatmap
 from .gaze import tracker as gaze_tracker
 from .gaze.core import *  # Existing gaze/heatmap behavior is preserved during extraction.
 from .hand.controller import CommandType, HandController
-from .hand.cursor import PalmPoseEstimator, RelativeCursorMapper, ScreenRect
-from .hand.gestures import GestureHistory, observe_gestures
-from .hand.tracker import (
-    EdgeStabilityGate,
-    StableHandSelector,
-    face_exclusion_boxes,
-)
+from .hand.cursor import RelativeCursorMapper, ScreenRect
+from .hand.landmarker import AsyncHandLandmarker, LegacySynchronousHandLandmarker
+from .hand.pipeline import HandTrackingPipeline
+from .hand.tracker import face_exclusion_boxes
 from .mouse import MouseController
 from .performance import FrameRateMeter
 from .state import AppMode, CameraStatus, DashboardState, StartupStage
@@ -31,7 +33,7 @@ from .ui.legacy_panels import CursorControlPanel, HeatmapControlPanel
 from .window import WindowController
 
 
-HAND_POINTS_DEFAULT = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)]
+HAND_POINTS_DEFAULT = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
 
 window: WindowController
 loading_renderer: LoadingRenderer
@@ -46,14 +48,13 @@ mp_pose = None
 current_mode = "hand"
 program_running = True
 hand_inverse = True
-hand_points = list(HAND_POINTS_DEFAULT)
-selected_point = None
-zone_edit_mode = False
 scroll_speed = HAND_TUNING.scroll_speed
 startup_action: Optional[str] = None
 floating_gaze_indicator = None
 floating_gaze_enabled = False
 floating_heatmap_enabled = False
+camera_devices: tuple[CameraDevice, ...] = ()
+selected_camera_id = ""
 
 
 class RuntimeState:
@@ -71,9 +72,8 @@ class RuntimeState:
 state = RuntimeState()
 dashboard_state = DashboardState()
 hand_controller = HandController()
-hand_selector: StableHandSelector
 cursor_mapper: RelativeCursorMapper
-palm_pose_estimator = PalmPoseEstimator()
+hand_pipeline: Optional[HandTrackingPipeline] = None
 heatmap_panel = HeatmapControlPanel()
 cursor_panel = CursorControlPanel()
 primary_monitor = None
@@ -86,16 +86,16 @@ space_key_pressed = False
 
 
 def initialize_mediapipe():
-    hand_model = mp.solutions.hands.Hands(
-        # Cursor control intentionally follows one hand. Asking MediaPipe for a
-        # second hand costs about 5 ms per frame on the target machine.
-        max_num_hands=1,
-        # The lite landmark model leaves CPU time for temporal stabilization
-        # and the dashboard; the latter removes the jitter it would otherwise expose.
-        model_complexity=0,
-        min_detection_confidence=0.58,
-        min_tracking_confidence=0.50,
-    )
+    try:
+        hand_model = AsyncHandLandmarker()
+    except (FileNotFoundError, RuntimeError, ValueError):
+        legacy_model = mp.solutions.hands.Hands(
+            max_num_hands=1,
+            model_complexity=0,
+            min_detection_confidence=0.58,
+            min_tracking_confidence=0.50,
+        )
+        hand_model = LegacySynchronousHandLandmarker(legacy_model)
     face_model = mp.solutions.face_mesh.FaceMesh(
         max_num_faces=1,
         refine_landmarks=True,
@@ -124,6 +124,13 @@ def resize_image(image, target_width: int, target_height: int):
     top = (target_height - resized_height) // 2
     result[top : top + resized_height, left : left + resized_width] = resized
     return result
+
+
+def select_primary_monitor(monitors):
+    monitors = tuple(monitors)
+    if not monitors:
+        raise RuntimeError("Основной экран не найден.")
+    return next((monitor for monitor in monitors if getattr(monitor, "is_primary", False)), monitors[0])
 
 
 def draw_text(image, text, position, color=(255, 255, 255), scale=0.7, thickness=2):
@@ -183,15 +190,40 @@ def _start_model_loader():
     return result, done
 
 
-def _wait_for_startup(existing_models=None):
-    global camera_service, startup_action
+def _camera_service_for(device: CameraDevice | None) -> CameraService:
+    if device is None:
+        return CameraService()
+    return CameraService(
+        device_index=device.index,
+        device_id=device.id,
+        device_name=device.name,
+        preferred_backend=device.backend,
+    )
+
+
+def _wait_for_startup(
+    existing_models=None,
+    preferred_device: CameraDevice | None = None,
+    fallback_device: CameraDevice | None = None,
+):
+    global camera_service, startup_action, camera_devices, selected_camera_id
     if existing_models is None:
         model_result, models_done = _start_model_loader()
     else:
         model_result = {"models": existing_models, "error": None}
         models_done = threading.Event()
         models_done.set()
-    camera_service = CameraService()
+    if not camera_devices:
+        camera_devices = enumerate_camera_devices()
+    target_device = preferred_device
+    if target_device is None and selected_camera_id:
+        target_device = next(
+            (device for device in camera_devices if device.id == selected_camera_id),
+            None,
+        )
+    if target_device is None and camera_devices:
+        target_device = camera_devices[0]
+    camera_service = _camera_service_for(target_device)
     camera_loader = AsyncCameraLoader(camera_service)
     camera_loader.start()
     cv2.setMouseCallback(WINDOW_NAME, _loading_mouse)
@@ -209,10 +241,18 @@ def _wait_for_startup(existing_models=None):
         if key == 27 or window.is_closed() or startup_action == "EXIT":
             return None
         if camera_loader.done.is_set() and camera_status.error:
+            if fallback_device is not None:
+                camera_service.close()
+                target_device = fallback_device
+                fallback_device = None
+                camera_service = _camera_service_for(target_device)
+                camera_loader = AsyncCameraLoader(camera_service)
+                camera_loader.start()
+                continue
             if startup_action == "RETRY":
                 startup_action = None
                 camera_service.close()
-                camera_service = CameraService()
+                camera_service = _camera_service_for(target_device)
                 camera_loader = AsyncCameraLoader(camera_service)
                 camera_loader.start()
             continue
@@ -222,6 +262,7 @@ def _wait_for_startup(existing_models=None):
                 model_result, models_done = _start_model_loader()
             continue
         if camera_status.ready and models_done.is_set():
+            selected_camera_id = target_device.id if target_device is not None else ""
             return model_result["models"]
 
 
@@ -234,9 +275,9 @@ def set_mode(mode: str) -> None:
     mapper = globals().get("cursor_mapper")
     if mapper is not None:
         mapper.reset(mouse_controller.position())
-    estimator = globals().get("palm_pose_estimator")
-    if estimator is not None:
-        estimator.reset()
+    pipeline = globals().get("hand_pipeline")
+    if pipeline is not None:
+        pipeline.reset(mouse_controller.position())
     current_mode = mode
     dashboard_state.mode = AppMode(mode)
     mouse_x_history.clear()
@@ -318,7 +359,7 @@ def handle_control_button_press(button_name: str) -> None:
 
 
 def on_mouse(event, x, y, _flags, param) -> None:
-    global selected_point, zone_edit_mode, hand_inverse, partial_calibration_select_mode
+    global hand_inverse, partial_calibration_select_mode, startup_action
     image = param[0] if param else None
     if current_mode == "hand":
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -337,27 +378,12 @@ def on_mouse(event, x, y, _flags, param) -> None:
                 handle_control_button_press("SPEED+")
             elif action == "SPEED_DOWN":
                 handle_control_button_press("SPEED-")
-            elif action == "EDIT_ZONE":
-                zone_edit_mode = not zone_edit_mode
-            elif zone_edit_mode:
-                stage_right = TARGET_WIDTH - dashboard_renderer.SIDEBAR_WIDTH
-                stage_top = dashboard_renderer.HEADER_HEIGHT
-                if 0 <= x <= stage_right and stage_top <= y <= TARGET_HEIGHT:
-                    normalized_x, normalized_y = dashboard_renderer.screen_to_normalized(x, y)
-                    selected_point = min(
-                        range(len(hand_points)),
-                        key=lambda index: (hand_points[index][0] - normalized_x) ** 2
-                        + (hand_points[index][1] - normalized_y) ** 2,
-                    )
-        elif event == cv2.EVENT_MOUSEMOVE and selected_point is not None and zone_edit_mode:
-            normalized_x, normalized_y = dashboard_renderer.screen_to_normalized(x, y)
-            hand_points[selected_point] = (
-                max(0.02, min(0.98, normalized_x)),
-                max(0.02, min(0.98, normalized_y)),
-            )
-            hand_selector.work_zone = tuple(hand_points)
-        elif event == cv2.EVENT_LBUTTONUP:
-            selected_point = None
+            elif action == "CAMERA_PICKER":
+                dashboard_state.camera_panel_open = True
+            elif action == "CAMERA_PICKER_CLOSE":
+                dashboard_state.camera_panel_open = False
+            elif action and action.startswith("CAMERA_SELECT:"):
+                startup_action = action
         return
 
     if event != cv2.EVENT_LBUTTONDOWN:
@@ -376,18 +402,18 @@ def on_mouse(event, x, y, _flags, param) -> None:
 def run() -> int:
     global window, loading_renderer, dashboard_renderer, mouse_controller
     global hands, draw_utils, face_mesh, pose, mp_pose, primary_monitor
-    global hand_selector, cursor_mapper, calibrator, head_tracker, hybrid_tracker
+    global cursor_mapper, hand_pipeline, calibrator, head_tracker, hybrid_tracker
     global head_calibration_state, program_running, camera_service, current_mode
     global partial_calibration_select_mode, space_key_pressed, startup_action
     global heatmap_active, heatmap_start_time
-    global hand_controller, palm_pose_estimator, dashboard_state, state
+    global hand_controller, dashboard_state, state
 
     program_running = True
     current_mode = "hand"
     state = RuntimeState()
     dashboard_state = DashboardState()
     hand_controller = HandController()
-    palm_pose_estimator = PalmPoseEstimator()
+    hand_pipeline = None
     mouse_controller = MouseController()
     window = WindowController(WINDOW_NAME, TARGET_WIDTH, TARGET_HEIGHT)
     window.create()
@@ -399,15 +425,22 @@ def run() -> int:
         window.close()
         return 1
     hands, draw_utils, face_mesh, pose, mp_pose = models
+    if not hasattr(hands, "submit"):
+        hands = LegacySynchronousHandLandmarker(hands)
 
-    primary_monitor = get_monitors()[0]
-    hand_selector = StableHandSelector(hand_points)
+    primary_monitor = select_primary_monitor(get_monitors())
     cursor_mapper = RelativeCursorMapper(
         ScreenRect(primary_monitor.x, primary_monitor.y, primary_monitor.width, primary_monitor.height),
         inverse_x=hand_inverse,
     )
     current_x, current_y = mouse_controller.position()
     cursor_mapper.reset((current_x, current_y))
+    hand_pipeline = HandTrackingPipeline(
+        hands,
+        cursor_mapper,
+        controller=hand_controller,
+        work_zone=HAND_POINTS_DEFAULT,
+    )
     calibrator = AdvancedEyeCalibrator(TARGET_WIDTH, TARGET_HEIGHT)
     head_tracker = HeadPoseTracker(smooth_factor=0.5)
     hybrid_tracker = HybridGazeTracker(TARGET_WIDTH, TARGET_HEIGHT)
@@ -426,20 +459,54 @@ def run() -> int:
     measured_mode = current_mode
     cached_face_boxes = []
     last_face_filter_at = 0.0
-    last_safe_hand_at = time.monotonic()
-    last_safe_gesture_at = last_safe_hand_at
-    edge_gate = EdgeStabilityGate()
-    gesture_edge_gate = EdgeStabilityGate()
-    gesture_history = GestureHistory()
     camera_failures = 0
     face_results = None
+    last_camera_sequence = 0
 
     try:
         while program_running:
             if window.is_closed():
                 break
+            if startup_action and startup_action.startswith("CAMERA_SELECT:"):
+                requested_id = startup_action.split(":", 1)[1]
+                startup_action = None
+                dashboard_state.camera_panel_open = False
+                requested_device = next(
+                    (device for device in camera_devices if device.id == requested_id),
+                    None,
+                )
+                previous_device = next(
+                    (device for device in camera_devices if device.id == selected_camera_id),
+                    None,
+                )
+                if requested_device is not None and requested_id != selected_camera_id:
+                    mouse_controller.release_all()
+                    hand_controller.state.enabled = False
+                    camera_service.close()
+                    existing_models = (hands, draw_utils, face_mesh, pose, mp_pose)
+                    models = _wait_for_startup(
+                        existing_models,
+                        preferred_device=requested_device,
+                        fallback_device=previous_device,
+                    )
+                    if models is None:
+                        break
+                    hands, draw_utils, face_mesh, pose, mp_pose = models
+                    hand_pipeline.reset(mouse_controller.position())
+                    last_camera_sequence = 0
+                    camera_failures = 0
+                    continue
             window_minimized = window.is_minimized()
-            success, raw_image = camera_service.read()
+            captured_at = time.monotonic()
+            if hasattr(camera_service, "read_latest"):
+                camera_packet = camera_service.read_latest(last_camera_sequence, timeout=0.20)
+                success = camera_packet is not None
+                raw_image = camera_packet.image if camera_packet is not None else None
+                if camera_packet is not None:
+                    last_camera_sequence = camera_packet.sequence
+                    captured_at = camera_packet.timestamp
+            else:
+                success, raw_image = camera_service.read()
             if not success or raw_image is None:
                 camera_failures += 1
                 if camera_failures < 4:
@@ -455,13 +522,8 @@ def run() -> int:
                 hands, draw_utils, face_mesh, pose, mp_pose = models
                 camera_failures = 0
                 fps_meter.reset(time.monotonic())
-                cursor_mapper.reset(mouse_controller.position())
-                palm_pose_estimator.reset()
-                gesture_history.reset()
-                edge_gate.reset()
-                gesture_edge_gate.reset()
-                last_safe_hand_at = time.monotonic()
-                last_safe_gesture_at = last_safe_hand_at
+                hand_pipeline.reset(mouse_controller.position())
+                last_camera_sequence = 0
                 continue
             camera_failures = 0
             frame_started_at = time.monotonic()
@@ -473,118 +535,51 @@ def run() -> int:
 
             if current_mode == "hand":
                 cv2.setMouseCallback(WINDOW_NAME, on_mouse, param=[raw_image])
-                hand_rgb = cv2.cvtColor(raw_image, cv2.COLOR_BGR2RGB)
-                hand_results = hands.process(hand_rgb)
                 now = time.monotonic()
-                if (
-                    hand_results.multi_hand_landmarks
-                    and now - last_face_filter_at >= HAND_TUNING.face_filter_interval
-                ):
+                if now - last_face_filter_at >= HAND_TUNING.face_filter_interval:
+                    face_source = raw_image
+                    if raw_image.shape[1] > 640:
+                        face_scale = 640 / raw_image.shape[1]
+                        face_source = cv2.resize(
+                            raw_image,
+                            (640, max(1, int(round(raw_image.shape[0] * face_scale)))),
+                            interpolation=cv2.INTER_AREA,
+                        )
+                    hand_rgb = cv2.cvtColor(face_source, cv2.COLOR_BGR2RGB)
                     hand_face_results = face_mesh.process(hand_rgb)
                     cached_face_boxes = face_exclusion_boxes(hand_face_results)
                     last_face_filter_at = now
-                selected = hand_selector.select(
-                    hand_results.multi_hand_landmarks or (),
-                    hand_results.multi_handedness or (),
+                pipeline_output = hand_pipeline.process(
+                    raw_image,
+                    captured_at,
+                    mouse_controller.position(),
                     cached_face_boxes,
-                    now,
                 )
-                if selected is not None:
-                    shown_landmarks = selected.landmarks
-                    palm_safe = edge_gate.update(selected.palm_near_edge, now)
-                    if palm_safe:
-                        last_safe_hand_at = now
-                        pose = palm_pose_estimator.update(
-                            selected.landmarks,
-                            camera_width,
-                            camera_height,
-                            now,
-                        )
-                        gestures_safe = gesture_edge_gate.update(
-                            selected.fingertips_near_edge, now
-                        )
-                        if gestures_safe:
-                            last_safe_gesture_at = now
-                            raw_observation = observe_gestures(
-                                selected.landmarks,
-                                already_pressed=hand_controller.pinch_was_pressed,
-                                dragging=hand_controller.pinch_dragging,
-                            )
-                            observation = gesture_history.update(raw_observation, now)
-                            commands = hand_controller.update(
-                                observation,
-                                confidence=selected.confidence,
-                                handedness=selected.handedness,
-                                now=now,
-                            )
-                        else:
-                            gesture_history.reset()
-                            commands = hand_controller.set_gesture_warning(
-                                selected.confidence,
-                                selected.handedness,
-                                release_actions=(
-                                    now - last_safe_gesture_at
-                                    >= HAND_TUNING.gesture_recovery_delay
-                                ),
-                                now=now,
-                            )
-                        _execute_commands(commands)
-                        if hand_controller.pointer_motion_allowed:
-                            current_cursor = (
-                                mouse_controller.position()
-                                if not cursor_mapper.anchored
-                                else None
-                            )
-                            position = cursor_mapper.update(
-                                pose,
-                                current_cursor=current_cursor,
-                            )
-                            if position is not None:
-                                mouse_controller.move_to(*position)
-                        elif cursor_mapper.anchored:
-                            cursor_mapper.reset(mouse_controller.position())
-                            palm_pose_estimator.reset()
-                    else:
-                        cursor_mapper.reset(mouse_controller.position())
-                        palm_pose_estimator.reset()
-                        gesture_history.reset()
-                        commands = hand_controller.set_edge_warning(
-                            selected.confidence,
-                            selected.handedness,
-                            release_actions=(
-                                now - last_safe_hand_at
-                                >= HAND_TUNING.gesture_recovery_delay
-                            ),
-                            now=now,
-                        )
-                        _execute_commands(commands)
-                else:
-                    hand_controller.state.hand_visible = False
-                    hand_controller.state.hand_confidence = 0.0
-                    hand_controller.state.edge_warning = False
-                    hand_controller.state.gesture_warning = False
-                    shown_landmarks = None
-                    cursor_mapper.reset(mouse_controller.position())
-                    palm_pose_estimator.reset()
-                    if now - last_safe_hand_at >= HAND_TUNING.gesture_recovery_delay:
-                        _execute_commands(hand_controller.set_hand_missing(now))
-                        gesture_history.reset()
-                    if now - last_safe_hand_at >= HAND_TUNING.hand_memory_seconds:
-                        edge_gate.reset()
-                        gesture_edge_gate.reset()
+                if pipeline_output.cursor_position is not None:
+                    mouse_controller.move_to(*pipeline_output.cursor_position)
+                _execute_commands(pipeline_output.commands)
+                shown_landmarks = pipeline_output.landmarks
 
                 dashboard_state.mode = AppMode.HAND
                 dashboard_state.camera = camera_service.status
                 dashboard_state.hand = hand_controller.state
                 dashboard_state.inverse = hand_inverse
                 dashboard_state.scroll_speed = scroll_speed
-                dashboard_state.processing_fps = processing_fps
-                dashboard_state.latency_ms = (time.monotonic() - frame_started_at) * 1000.0
+                dashboard_state.processing_fps = pipeline_output.metrics.cursor_fps
+                dashboard_state.camera_fps = pipeline_output.metrics.camera_fps
+                dashboard_state.cursor_fps = pipeline_output.metrics.cursor_fps
+                dashboard_state.landmark_fps = pipeline_output.metrics.landmark_fps
+                dashboard_state.frame_age_ms = pipeline_output.metrics.frame_age_ms
+                dashboard_state.latency_ms = pipeline_output.metrics.latency_ms
+                dashboard_state.screen_width = primary_monitor.width
+                dashboard_state.screen_height = primary_monitor.height
+                dashboard_state.camera_devices = camera_devices
+                dashboard_state.selected_camera_id = selected_camera_id
                 image = dashboard_renderer.draw(
                     raw_image,
                     dashboard_state,
                     shown_landmarks,
-                    hand_points,
+                    HAND_POINTS_DEFAULT,
                     now,
                 )
             elif current_mode in ["heatmap", "cursor"]:
@@ -1165,7 +1160,12 @@ def run() -> int:
         if floating_gaze_indicator is not None:
             floating_gaze_indicator.stop()
         camera_service.close()
-        for model in (hands, face_mesh, pose):
+        if hand_pipeline is not None:
+            try:
+                hand_pipeline.close()
+            except Exception:
+                pass
+        for model in (face_mesh, pose):
             close = getattr(model, "close", None)
             if close:
                 try:

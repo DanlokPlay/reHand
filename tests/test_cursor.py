@@ -55,6 +55,35 @@ def test_relative_cursor_anchors_without_moving_then_uses_palm_scale():
     assert mapper.update(PalmPose(150, 100, 100)) == (675, 250)
 
 
+def test_relative_cursor_seeds_full_screen_from_full_camera_frame():
+    mapper = RelativeCursorMapper(
+        ScreenRect(100, 50, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0
+    )
+
+    assert mapper.seed_absolute(PalmPose(160, 180, 100), 640, 360) == (350, 300)
+    assert mapper.update(PalmPose(210, 180, 100)) == (525, 300)
+
+
+def test_absolute_seed_respects_mirrored_horizontal_direction():
+    mapper = RelativeCursorMapper(ScreenRect(0, 0, 1000, 500), inverse_x=True)
+
+    x, y = mapper.seed_absolute(PalmPose(64, 180, 50), 640, 360)
+
+    assert x == 899
+    assert y == 250
+
+
+def test_reanchor_accepts_correction_without_moving_cursor():
+    mapper = RelativeCursorMapper(
+        ScreenRect(0, 0, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0
+    )
+    mapper.seed_absolute(PalmPose(320, 180, 100), 640, 360)
+
+    mapper.reanchor(PalmPose(500, 180, 100))
+
+    assert mapper.update(PalmPose(510, 180, 100)) == (534, 250)
+
+
 def test_relative_cursor_gives_same_motion_for_proportionally_scaled_hands():
     small = RelativeCursorMapper(
         ScreenRect(0, 0, 1000, 500), inverse_x=False, gain=0.35, deadzone_pixels=0

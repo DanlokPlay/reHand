@@ -18,7 +18,7 @@ from ..config import (
 )
 from ..state import CameraStatus, StartupStage
 from .models import CameraCandidate, CameraProfile, CapturedFrame
-from .profiles import camera_backend_order, choose_camera_candidate
+from .profiles import camera_backend_order, choose_best_camera_candidate
 
 
 ProgressCallback = Callable[[StartupStage], None]
@@ -112,7 +112,16 @@ class CameraService:
             profile = CameraProfile(**data)
             if self.device_id:
                 if profile.device_id and profile.device_id != self.device_id:
-                    return None
+                    same_device_hint = (
+                        profile.device_index == self.device_index
+                        and (
+                            not profile.device_name
+                            or not self.device_name
+                            or profile.device_name == self.device_name
+                        )
+                    )
+                    if not same_device_hint:
+                        return None
             elif profile.device_index != self.device_index:
                 return None
             return profile
@@ -245,7 +254,9 @@ class CameraService:
         self._notify(StartupStage.CAMERA, callback)
         profile = self._load_profile()
         backend_order = list(camera_backend_order(profile))
-        if self.preferred_backend is not None:
+        if self.preferred_backend is not None and (
+            profile is None or profile.measured_fps < CAMERA_MINIMUM_FPS
+        ):
             backend_order = [self.preferred_backend] + [
                 item for item in backend_order if item != self.preferred_backend
             ]
@@ -257,18 +268,18 @@ class CameraService:
                 continue
             self._notify(StartupStage.RESOLUTION, callback)
             modes: list[tuple[int, int, int, str, bool]] = []
-            if profile and profile.backend == backend:
+            if profile:
                 modes.append(
                     (
                         profile.width,
                         profile.height,
                         profile.requested_fps,
                         profile.fourcc,
-                        True,
+                        profile.backend == backend,
                     )
                 )
-            for width, height in self.candidate_modes:
-                for requested_fps in (60, CAMERA_TARGET_FPS):
+            for requested_fps in (60, CAMERA_TARGET_FPS):
+                for width, height in self.candidate_modes:
                     mode = (width, height, requested_fps, "MJPG", False)
                     if mode[:4] not in [existing[:4] for existing in modes]:
                         modes.append(mode)
@@ -280,6 +291,10 @@ class CameraService:
                     height,
                     requested_fps=requested_fps,
                     fourcc=fourcc,
+                    sample_count=5 if (width, height) == (
+                        profile.width if profile else -1,
+                        profile.height if profile else -1,
+                    ) else 8,
                 )
                 if actual_width <= 0 or actual_height <= 0:
                     continue
@@ -295,13 +310,16 @@ class CameraService:
                     device_name=self.device_name,
                 )
                 attempts.append(candidate)
-                if cached and measured_fps >= CAMERA_MINIMUM_FPS:
-                    return self._activate(capture, candidate, True)
-                if measured_fps >= max(CAMERA_MINIMUM_FPS, requested_fps * 0.70):
-                    return self._activate(capture, candidate, False)
+                exact_stable = (
+                    actual_width == width
+                    and actual_height == height
+                    and measured_fps >= max(CAMERA_MINIMUM_FPS, requested_fps * 0.70)
+                )
+                if exact_stable:
+                    return self._activate(capture, candidate, cached)
             capture.release()
 
-        selected = choose_camera_candidate(attempts)
+        selected = choose_best_camera_candidate(attempts)
         if selected is None:
             self._prefetched_frame = None
             self.status = CameraStatus(

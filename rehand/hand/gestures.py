@@ -14,6 +14,7 @@ class GestureObservation:
     fist: bool = False
     pinch_ready: bool = False
     pinch_pressed: bool = False
+    pinch_deep: bool = False
     pinch_released: bool = True
     middle_pinch: bool = False
     scroll_direction: Optional[str] = None
@@ -116,6 +117,7 @@ class GestureHistory:
             fist=fist,
             pinch_ready=pinch_ready,
             pinch_pressed=pinch_pressed,
+            pinch_deep=observation.pinch_deep and pinch_pressed,
             pinch_released=not pinch_pressed,
             middle_pinch=middle_pinch,
             scroll_direction=(
@@ -262,6 +264,17 @@ def recognize_pinch_pressed(
         return False
 
 
+def recognize_deep_pinch(hand_landmarks, tuning: HandTuning = HAND_TUNING) -> bool:
+    try:
+        pinch_distance, close_distance, _, z_delta = pinch_metrics(hand_landmarks, tuning)
+        return (
+            pinch_distance <= close_distance * 0.62
+            and z_delta <= tuning.pinch_z_alignment_max
+        )
+    except (AttributeError, IndexError, TypeError):
+        return False
+
+
 def recognize_pinch_released(hand_landmarks, tuning: HandTuning = HAND_TUNING) -> bool:
     try:
         pinch_distance, _, open_distance, _ = pinch_metrics(hand_landmarks, tuning)
@@ -315,6 +328,7 @@ def observe_gestures(
         pinch_pressed=recognize_pinch_pressed(
             hand_landmarks, already_pressed, dragging, tuning
         ),
+        pinch_deep=recognize_deep_pinch(hand_landmarks, tuning),
         pinch_released=recognize_pinch_released(hand_landmarks, tuning),
         middle_pinch=recognize_middle_pinch(hand_landmarks, tuning),
         scroll_direction=recognize_scroll(hand_landmarks),

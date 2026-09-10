@@ -7,7 +7,16 @@ import cv2
 from .models import CameraDevice
 
 
-def _device_id(path: str, backend: int, index: int) -> str:
+def _device_id(
+    path: str,
+    backend: int,
+    index: int,
+    name: str = "",
+    vid: int | None = None,
+    pid: int | None = None,
+) -> str:
+    if vid is not None and pid is not None:
+        return f"usb:{int(vid):04x}:{int(pid):04x}:{name.strip().lower()}"
     normalized = (path or "").strip().lower()
     return normalized or f"opencv:{backend}:{index}"
 
@@ -25,12 +34,20 @@ def _enumerate_with_provider(backend: int) -> list[CameraDevice]:
             path = str(getattr(info, "path", "") or "")
             index = int(info.index)
             actual_backend = int(getattr(info, "backend", backend))
+            name = str(getattr(info, "name", "") or f"Камера {index + 1}")
             devices.append(
                 CameraDevice(
-                    id=_device_id(path, actual_backend, index),
+                    id=_device_id(
+                        path,
+                        actual_backend,
+                        index,
+                        name,
+                        getattr(info, "vid", None),
+                        getattr(info, "pid", None),
+                    ),
                     index=index,
                     backend=actual_backend,
-                    name=str(getattr(info, "name", "") or f"Камера {index + 1}"),
+                    name=name,
                     path=path,
                 )
             )
@@ -61,7 +78,11 @@ def _probe_opencv(max_devices: int = 6) -> list[CameraDevice]:
 
 
 def enumerate_camera_devices(max_fallback_devices: int = 6) -> tuple[CameraDevice, ...]:
+    # Media Foundation usually gives the highest real capture rate. DirectShow
+    # is also enumerated because virtual phone/OBS cameras may exist only there.
+    # Stable IDs merge duplicate views of the same physical USB device.
     devices = _enumerate_with_provider(cv2.CAP_MSMF)
+    devices.extend(_enumerate_with_provider(cv2.CAP_DSHOW))
     if not devices:
         devices = _probe_opencv(max_fallback_devices)
 

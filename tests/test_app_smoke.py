@@ -8,6 +8,13 @@ from rehand.state import CameraStatus, StartupStage
 from .helpers import Handedness, v_hand
 
 
+def test_primary_monitor_is_selected_independently_from_camera_profile():
+    secondary = SimpleNamespace(x=1920, y=0, width=1280, height=720, is_primary=False)
+    primary = SimpleNamespace(x=0, y=0, width=1920, height=1080, is_primary=True)
+
+    assert app.select_primary_monitor([secondary, primary]) is primary
+
+
 class FakeWindow:
     last_instance = None
 

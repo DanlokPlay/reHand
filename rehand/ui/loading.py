@@ -24,12 +24,12 @@ class LoadingRenderer:
         for row in range(self.height):
             blend = row / max(1, self.height - 1)
             canvas[row, :] = (
-                int(20 + 15 * blend),
-                int(14 + 10 * blend),
-                int(7 + 8 * blend),
+                int(THEME.background[0] + 24 * blend),
+                int(THEME.background[1] + 12 * blend),
+                int(THEME.background[2] + 8 * blend),
             )
         glow = canvas.copy()
-        cv2.circle(glow, (self.width // 2, self.height // 2 - 40), 280, (65, 55, 20), -1, cv2.LINE_AA)
+        cv2.circle(glow, (self.width // 2, self.height // 2 - 40), 280, THEME.accent, -1, cv2.LINE_AA)
         cv2.addWeighted(glow, 0.22, canvas, 0.78, 0, canvas)
 
         card_width, card_height = 520, 350
@@ -44,7 +44,7 @@ class LoadingRenderer:
             THEME.border,
         )
         rounded_rectangle(canvas, (left + 32, top + 30, left + 84, top + 82), THEME.accent, 16)
-        self.text.draw(canvas, "R", (left + 49, top + 42), 24, (9, 24, 27), True)
+        self.text.draw(canvas, "R", (left + 49, top + 42), 24, THEME.background, True)
         self.text.draw(canvas, "reHand", (left + 102, top + 36), 25, THEME.text, True)
         self.text.draw(canvas, "Управление компьютером без касаний", (left + 102, top + 66), 13, THEME.muted)
 
@@ -55,7 +55,7 @@ class LoadingRenderer:
             exit_rect = (left + 270, top + 248, left + 488, top + 302)
             rounded_rectangle(canvas, retry_rect, THEME.accent, 14)
             rounded_rectangle(canvas, exit_rect, THEME.surface, 14)
-            self.text.draw(canvas, "Повторить", (retry_rect[0] + 65, retry_rect[1] + 16), 15, (8, 25, 25), True)
+            self.text.draw(canvas, "Повторить", (retry_rect[0] + 65, retry_rect[1] + 16), 15, THEME.background, True)
             self.text.draw(canvas, "Выйти", (exit_rect[0] + 82, exit_rect[1] + 16), 15, THEME.text, True)
             self.hit_regions = {"RETRY": retry_rect, "EXIT": exit_rect}
             return canvas

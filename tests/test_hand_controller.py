@@ -22,6 +22,15 @@ def test_v_hold_pauses_and_requires_release_before_rearming():
     assert controller.state.enabled
 
 
+def test_v_switches_after_four_tenths_of_a_second():
+    controller = HandController()
+
+    feed(controller, 0.0, 0.39, 0.01, True)
+    assert controller.state.enabled
+    feed(controller, 0.40, 0.41, 0.01, True)
+    assert not controller.state.enabled
+
+
 def test_pausing_releases_pressed_mouse():
     controller = HandController()
     controller.state.mouse_pressed = True
@@ -65,6 +74,39 @@ def test_pinch_presses_after_confirmation_and_releases_after_opening():
         CommandType.LEFT_UP,
     ]
     assert not controller.state.mouse_pressed
+
+
+def test_deep_pinch_starts_drag_immediately():
+    controller = HandController()
+
+    commands = controller.update(
+        GestureObservation(pinch_pressed=True, pinch_deep=True),
+        now=1.0,
+    )
+
+    assert [command.type for command in commands] == [CommandType.LEFT_DOWN]
+    assert controller.state.mouse_pressed
+
+
+def test_hold_allows_explicit_release_but_not_new_action():
+    controller = HandController()
+    controller.state.mouse_pressed = True
+    controller.pinch_dragging = True
+    controller.pinch_was_pressed = True
+
+    commands = controller.update(
+        GestureObservation(pinch_released=True),
+        now=2.0,
+        allow_new_actions=False,
+    )
+    blocked = controller.update(
+        GestureObservation(pinch_pressed=True, pinch_deep=True),
+        now=2.1,
+        allow_new_actions=False,
+    )
+
+    assert [command.type for command in commands] == [CommandType.LEFT_UP]
+    assert blocked == []
 
 
 def test_two_short_pinches_emit_two_normal_mouse_cycles():

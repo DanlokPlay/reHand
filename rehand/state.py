@@ -44,7 +44,7 @@ class HandControlState:
     mouse_pressed: bool = False
     current_gesture: str = "Поднимите руку"
     gesture_detail: str = "Рука не обнаружена"
-    gesture_color: tuple[int, int, int] = (212, 212, 212)
+    gesture_color: tuple[int, int, int] = (255, 177, 131)
     v_progress: float = 0.0
     hand_confidence: float = 0.0
     hand_visible: bool = False
@@ -52,6 +52,12 @@ class HandControlState:
     gesture_warning: bool = False
     selected_handedness: str = ""
     last_action_at: float = 0.0
+    tracking_state: str = "LOST"
+    session_id: int = 0
+    cursor_x: int = 0
+    cursor_y: int = 0
+    flow_quality: float = 0.0
+    release_pulse: float = 0.0
 
 
 @dataclass
@@ -64,3 +70,12 @@ class DashboardState:
     scroll_speed: int = 5
     processing_fps: float = 0.0
     latency_ms: float = 0.0
+    camera_fps: float = 0.0
+    cursor_fps: float = 0.0
+    landmark_fps: float = 0.0
+    frame_age_ms: float = 0.0
+    screen_width: int = 0
+    screen_height: int = 0
+    camera_panel_open: bool = False
+    camera_devices: tuple[object, ...] = field(default_factory=tuple)
+    selected_camera_id: str = ""

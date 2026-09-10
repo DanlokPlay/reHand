@@ -212,9 +212,6 @@ class StableHandSelector:
             score = detection_score(handedness)
             if score < self.tuning.minimum_detection_score:
                 continue
-            zone_margin = self.tuning.zone_hysteresis if has_memory else 0.0
-            if not inside_zone(landmarks, self.work_zone, zone_margin):
-                continue
             if hand_over_face(landmarks, face_boxes, self.tuning):
                 continue
             palm_x, palm_y = tracking_point(landmarks)

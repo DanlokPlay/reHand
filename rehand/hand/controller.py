@@ -8,6 +8,7 @@ from typing import Optional
 from ..config import HAND_TUNING, HandTuning
 from ..state import HandControlState
 from .gestures import GestureObservation, clamp, update_confidence
+from .session import TrackingState
 
 
 class CommandType(str, Enum):
@@ -57,7 +58,7 @@ class HandController:
     def _dt(self, now: float) -> float:
         if self.last_update_at is None:
             self.last_update_at = now
-            return 1.0 / 60.0
+            return 0.0
         dt = clamp(now - self.last_update_at, 0.001, 0.1)
         self.last_update_at = now
         return dt
@@ -107,23 +108,84 @@ class HandController:
                 self.state.mouse_pressed = False
             self.state.current_gesture = "Управление включено" if self.state.enabled else "Управление на паузе"
             self.state.gesture_detail = "Уберите V-жест, чтобы продолжить"
-            self.state.gesture_color = (191, 219, 56) if self.state.enabled else (36, 191, 251)
+            self.state.gesture_color = (255, 205, 91) if self.state.enabled else (77, 184, 255)
         return commands
 
     def set_hand_missing(self, now: Optional[float] = None) -> list[MouseCommand]:
         now = time.monotonic() if now is None else now
         self._dt(now)
         self.state.hand_visible = False
+        self.state.tracking_state = TrackingState.LOST.value
         self.state.edge_warning = False
         self.state.gesture_warning = False
         self.state.hand_confidence = 0.0
         self.state.current_gesture = "Пауза" if not self.state.enabled else "Поднимите руку"
         self.state.gesture_detail = "Покажите ладонь в зоне распознавания"
+        self.state.gesture_color = (121, 110, 255)
         commands: list[MouseCommand] = []
         if self.state.mouse_pressed:
             commands.append(MouseCommand(CommandType.LEFT_UP))
             self.state.mouse_pressed = False
         self._reset_actions()
+        return commands
+
+    def set_predicted(
+        self,
+        confidence: float,
+        handedness: str,
+        now: Optional[float] = None,
+    ) -> list[MouseCommand]:
+        now = time.monotonic() if now is None else now
+        self._dt(now)
+        self.state.hand_visible = True
+        self.state.hand_confidence = confidence
+        self.state.selected_handedness = handedness
+        self.state.edge_warning = False
+        self.state.gesture_warning = True
+        self.state.tracking_state = TrackingState.PREDICTED.value
+        self.state.current_gesture = "Движение продолжается"
+        self.state.gesture_detail = "Уточняем положение ладони"
+        self.state.gesture_color = (255, 177, 131)
+        return []
+
+    def set_tracking_hold(
+        self,
+        confidence: float,
+        handedness: str,
+        now: Optional[float] = None,
+    ) -> list[MouseCommand]:
+        now = time.monotonic() if now is None else now
+        self._dt(now)
+        self.state.hand_visible = True
+        self.state.hand_confidence = confidence
+        self.state.selected_handedness = handedness
+        self.state.edge_warning = True
+        self.state.gesture_warning = True
+        self.state.tracking_state = TrackingState.HOLD.value
+        self.state.current_gesture = "Удерживаем позицию"
+        self.state.gesture_detail = "Верните основание ладони в кадр"
+        self.state.gesture_color = (77, 184, 255)
+        return []
+
+    def _release_existing_actions(
+        self,
+        observation: GestureObservation,
+        now: float,
+    ) -> list[MouseCommand]:
+        commands: list[MouseCommand] = []
+        release_pinch = self.pinch_dragging and observation.pinch_released
+        release_compatible_drag = self.drag_requested and not (
+            observation.fist or observation.middle_pinch
+        )
+        if self.state.mouse_pressed and (release_pinch or release_compatible_drag):
+            commands.append(MouseCommand(CommandType.LEFT_UP))
+            self.state.mouse_pressed = False
+            self.pinch_dragging = False
+            self.pinch_was_pressed = False
+            self.drag_requested = False
+            self.pinch_confidence = 0.0
+            self.release_feedback_until = now + 0.32
+            self.state.release_pulse = now
         return commands
 
     def set_edge_warning(
@@ -148,7 +210,7 @@ class HandController:
         self.state.gesture_warning = False
         self.state.current_gesture = "Край камеры"
         self.state.gesture_detail = "Отодвиньте ладонь от края"
-        self.state.gesture_color = (36, 191, 251)
+        self.state.gesture_color = (77, 184, 255)
         return commands
 
     def set_gesture_warning(
@@ -177,7 +239,7 @@ class HandController:
         self.state.gesture_warning = True
         self.state.current_gesture = "Жест недоступен"
         self.state.gesture_detail = "Движение курсора остаётся активным"
-        self.state.gesture_color = (52, 180, 235)
+        self.state.gesture_color = (255, 177, 131)
         return commands
 
     def update(
@@ -186,6 +248,7 @@ class HandController:
         confidence: float = 1.0,
         handedness: str = "",
         now: Optional[float] = None,
+        allow_new_actions: bool = True,
     ) -> list[MouseCommand]:
         now = time.monotonic() if now is None else now
         dt = self._dt(now)
@@ -194,6 +257,10 @@ class HandController:
         self.state.selected_handedness = handedness
         self.state.edge_warning = False
         self.state.gesture_warning = False
+        if not allow_new_actions:
+            commands = self._update_toggle(False, dt)
+            commands.extend(self._release_existing_actions(observation, now))
+            return commands
         commands = self._update_toggle(observation.v_sign, dt)
 
         if observation.v_sign or self.v_waiting_for_release:
@@ -203,12 +270,12 @@ class HandController:
                 if self.v_waiting_for_release
                 else ("Отпустите для включения" if not self.state.enabled else "Удерживайте для паузы")
             )
-            self.state.gesture_color = (208, 212, 45)
+            self.state.gesture_color = (255, 125, 71)
             return commands
         if not self.state.enabled:
             self.state.current_gesture = "Управление на паузе"
             self.state.gesture_detail = "Удерживайте V-жест для включения"
-            self.state.gesture_color = (36, 191, 251)
+            self.state.gesture_color = (77, 184, 255)
             return commands
 
         self.fist_confidence = update_confidence(
@@ -236,7 +303,7 @@ class HandController:
         if self.drag_requested:
             self.state.current_gesture = "Перетаскивание"
             self.state.gesture_detail = "Кулак" if self.fist_confidence >= 0.8 else "Большой + средний палец"
-            self.state.gesture_color = (0, 145, 255)
+            self.state.gesture_color = (255, 125, 71)
             return commands
 
         self.pinch_confidence = update_confidence(
@@ -248,6 +315,9 @@ class HandController:
             else self.tuning.click_confidence_activate
         )
         pinch_pressed = self.pinch_confidence >= pinch_threshold
+        if observation.pinch_deep and not self.pinch_was_pressed:
+            self.pinch_confidence = 1.0
+            pinch_pressed = True
         if pinch_pressed and not self.pinch_was_pressed:
             self.pinch_started_at = now
             if not self.state.mouse_pressed:
@@ -272,22 +342,23 @@ class HandController:
                     self.state.mouse_pressed = False
                 self.pinch_dragging = False
                 self.release_feedback_until = now + 0.32
+                self.state.release_pulse = now
         self.pinch_was_pressed = effective_pressed
 
         if self.pinch_dragging:
             self.state.current_gesture = "Объект захвачен"
             self.state.gesture_detail = "Разожмите пальцы, чтобы отпустить"
-            self.state.gesture_color = (0, 145, 255)
+            self.state.gesture_color = (255, 125, 71)
             return commands
         if observation.pinch_ready or pinch_pressed:
             self.state.current_gesture = "Щипок"
             self.state.gesture_detail = "Сведите большой и указательный пальцы"
-            self.state.gesture_color = (56, 212, 208)
+            self.state.gesture_color = (255, 177, 131)
             return commands
         if now < self.release_feedback_until:
             self.state.current_gesture = "Отпущено"
             self.state.gesture_detail = "Объект зафиксирован"
-            self.state.gesture_color = (191, 219, 56)
+            self.state.gesture_color = (255, 205, 91)
             return commands
 
         scroll_direction = observation.scroll_direction
@@ -328,9 +399,9 @@ class HandController:
         if scroll_direction:
             self.state.current_gesture = "Прокрутка"
             self.state.gesture_detail = "Вверх" if scroll_direction == "scroll_up" else "Вниз"
-            self.state.gesture_color = (209, 250, 56)
+            self.state.gesture_color = (255, 177, 131)
         else:
             self.state.current_gesture = "Перемещение"
             self.state.gesture_detail = "Курсор следует за ладонью"
-            self.state.gesture_color = (191, 219, 56)
+            self.state.gesture_color = (255, 125, 71)
         return commands

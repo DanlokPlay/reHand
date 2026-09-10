@@ -40,6 +40,8 @@ class DashboardRenderer:
         self.toast_animation = AnimatedValue()
         self._last_gesture = ""
         self._gesture_changed_at = 0.0
+        self._visual_points: list[tuple[float, float]] = []
+        self._last_visual_at = 0.0
         self.hit_regions: dict[str, tuple[int, int, int, int]] = {}
         self._source_size = (width, height)
         self._base_canvas = np.full(
@@ -78,15 +80,18 @@ class DashboardRenderer:
             )
 
         self._draw_header(canvas, state)
-        self._draw_work_zone(canvas, work_zone, state.hand.edge_warning)
+        self._draw_frame_corners(canvas, hand_landmarks, state.hand.edge_warning)
         self.hand_animation.set_target(1.0 if hand_landmarks is not None else 0.0)
         self.hand_animation.update(now)
         if hand_landmarks is not None and state.show_landmarks:
             self._draw_hand(canvas, hand_landmarks, now)
+        self._draw_interaction_cursor(canvas, state, hand_landmarks, now)
         self._draw_camera_status(canvas, state)
         self._draw_gesture_toast(canvas, state, now)
         self._draw_gesture_guide(canvas, state)
         self._draw_sidebar(canvas, state)
+        if state.camera_panel_open:
+            self._draw_camera_picker(canvas, state)
         return canvas
 
     def _draw_header(self, image, state: DashboardState) -> None:
@@ -111,30 +116,40 @@ class DashboardRenderer:
             start_x += width
         self.text.draw(image, "F — весь экран   H — скрыть панель   Esc — выход", (self.width - 360, 23), 11, THEME.subtle)
 
-    def _draw_work_zone(self, image, points, edge_warning: bool = False) -> None:
-        mapped = [self._normalized_to_screen(point[0], point[1]) for point in points]
-        xs = [point[0] for point in mapped]
-        ys = [point[1] for point in mapped]
-        left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
-        color = THEME.warning if edge_warning else (112, 108, 56)
-        length, gap = 10, 7
-        for x in range(left, right, length + gap):
-            cv2.line(image, (x, top), (min(x + length, right), top), color, 1, cv2.LINE_AA)
-            cv2.line(image, (x, bottom), (min(x + length, right), bottom), color, 1, cv2.LINE_AA)
-        for y in range(top, bottom, length + gap):
-            cv2.line(image, (left, y), (left, min(y + length, bottom)), color, 1, cv2.LINE_AA)
-            cv2.line(image, (right, y), (right, min(y + length, bottom)), color, 1, cv2.LINE_AA)
-        panel_right = left + (170 if edge_warning else 246)
-        translucent_panel(image, (left + 14, top - 11, panel_right, top + 10), THEME.panel, 0.82, 10)
-        label = "ОТОДВИНЬТЕ ЛАДОНЬ ОТ КРАЯ" if edge_warning else "ЗОНА УВЕРЕННОГО РАСПОЗНАВАНИЯ"
-        self.text.draw(
-            image,
-            label,
-            (left + 23, top - 7),
-            8,
-            THEME.warning if edge_warning else THEME.muted,
-            True,
-        )
+    def _draw_frame_corners(self, image, landmarks, edge_warning: bool = False) -> None:
+        left, top, right, bottom = self.stage_rect
+        inset, length = 12, 24
+        left += inset
+        right -= inset
+        top += inset
+        bottom -= inset
+        color = THEME.accent_blue
+        for x, x_dir in ((left, 1), (right, -1)):
+            for y, y_dir in ((top, 1), (bottom, -1)):
+                cv2.line(image, (x, y), (x + x_dir * length, y), color, 1, cv2.LINE_AA)
+                cv2.line(image, (x, y), (x, y + y_dir * length), color, 1, cv2.LINE_AA)
+        if not edge_warning:
+            return
+        side = "top"
+        if landmarks is not None:
+            support = [landmarks.landmark[index] for index in (0, 5, 9, 13, 17)]
+            center_x = sum(point.x for point in support) / len(support)
+            center_y = sum(point.y for point in support) / len(support)
+            side = min(
+                ((center_x, "left"), (1.0 - center_x, "right"), (center_y, "top"), (1.0 - center_y, "bottom")),
+                key=lambda item: item[0],
+            )[1]
+        overlay = image.copy()
+        thickness = 16
+        if side == "left":
+            cv2.rectangle(overlay, (0, self.HEADER_HEIGHT), (thickness, self.height), THEME.warning, -1)
+        elif side == "right":
+            cv2.rectangle(overlay, (right - thickness, self.HEADER_HEIGHT), (right, self.height), THEME.warning, -1)
+        elif side == "bottom":
+            cv2.rectangle(overlay, (0, bottom - thickness), (right, bottom), THEME.warning, -1)
+        else:
+            cv2.rectangle(overlay, (0, self.HEADER_HEIGHT), (right, self.HEADER_HEIGHT + thickness), THEME.warning, -1)
+        cv2.addWeighted(overlay, 0.28, image, 0.72, 0, image)
 
     def _normalized_to_screen(self, x: float, y: float) -> tuple[int, int]:
         stage_left, stage_top, stage_right, stage_bottom = self.stage_rect
@@ -165,7 +180,18 @@ class DashboardRenderer:
         return max(0.0, min(1.0, normalized_x)), max(0.0, min(1.0, normalized_y))
 
     def _draw_hand(self, image, landmarks, now: float) -> None:
-        points = [self._landmark_to_screen(point) for point in landmarks.landmark]
+        target_points = [self._landmark_to_screen(point) for point in landmarks.landmark]
+        dt = 0.0 if self._last_visual_at == 0.0 else max(0.0, min(0.1, now - self._last_visual_at))
+        self._last_visual_at = now
+        if len(self._visual_points) != len(target_points):
+            self._visual_points = [(float(x), float(y)) for x, y in target_points]
+        else:
+            blend = 1.0 - math.exp(-22.0 * dt)
+            self._visual_points = [
+                (old_x + (new_x - old_x) * blend, old_y + (new_y - old_y) * blend)
+                for (old_x, old_y), (new_x, new_y) in zip(self._visual_points, target_points)
+            ]
+        points = [(int(round(x)), int(round(y))) for x, y in self._visual_points]
         pulse = 0.55 + 0.45 * math.sin(now * 4.0)
         line_color = tuple(int(base * (0.78 + pulse * 0.22)) for base in THEME.accent)
         for start, end in HAND_CONNECTIONS:
@@ -175,6 +201,35 @@ class DashboardRenderer:
             cv2.circle(image, point, radius + 2, (30, 43, 28), -1, cv2.LINE_AA)
             cv2.circle(image, point, radius, THEME.accent, -1, cv2.LINE_AA)
 
+    def _draw_interaction_cursor(self, image, state: DashboardState, landmarks, now: float) -> None:
+        if landmarks is None:
+            return
+        support = [landmarks.landmark[index] for index in (0, 5, 9, 13, 17)]
+        center = self._normalized_to_screen(
+            sum(point.x for point in support) / len(support),
+            sum(point.y for point in support) / len(support),
+        )
+        captured = state.hand.current_gesture in ("Объект захвачен", "Перетаскивание")
+        pinch = state.hand.current_gesture == "Щипок"
+        radius = 13 if captured else 17 if pinch else 10
+        glow = image.copy()
+        cv2.circle(glow, center, radius + 12, THEME.accent, -1, cv2.LINE_AA)
+        cv2.addWeighted(glow, 0.12, image, 0.88, 0, image)
+        cv2.circle(image, center, radius, THEME.accent, 3 if captured else 2, cv2.LINE_AA)
+        if captured:
+            cv2.circle(image, center, 4, THEME.text, -1, cv2.LINE_AA)
+        release_age = now - state.hand.release_pulse
+        if state.hand.release_pulse > 0.0 and 0.0 <= release_age <= 0.18:
+            progress = ease_out_cubic(release_age / 0.18)
+            cv2.circle(
+                image,
+                center,
+                int(15 + progress * 28),
+                THEME.accent_blue,
+                max(1, int(3 * (1.0 - progress))),
+                cv2.LINE_AA,
+            )
+
     def _draw_camera_status(self, image, state: DashboardState) -> None:
         status_rect = (18, 76, 212, 112)
         translucent_panel(image, status_rect, THEME.panel, 0.82, 18, THEME.border)
@@ -182,7 +237,7 @@ class DashboardRenderer:
         cv2.circle(image, (36, 94), 5, color, -1, cv2.LINE_AA)
         label = "Управление активно" if state.hand.enabled else "Управление на паузе"
         self.text.draw(image, label, (49, 84), 12, THEME.text, True)
-        fps_text = f"{state.processing_fps:.0f} FPS" if state.processing_fps > 0 else "— FPS"
+        fps_text = f"{state.camera_fps:.0f} FPS" if state.camera_fps > 0 else "— FPS"
         resolution = f"{state.camera.width}×{state.camera.height} · {fps_text}"
         width = 182
         rect = (self.width - self.SIDEBAR_WIDTH - width - 18, 76, self.width - self.SIDEBAR_WIDTH - 18, 112)
@@ -261,29 +316,28 @@ class DashboardRenderer:
 
         self.text.draw(image, "ДИАГНОСТИКА", (x, 196), 10, THEME.subtle, True)
         values = (
-            ("КАМЕРА", f"{state.camera.height}p" if state.camera.height else "—"),
-            (
-                "ЧАСТОТА",
-                f"{state.processing_fps:.0f} FPS" if state.processing_fps > 0 else "— FPS",
-            ),
-            ("РУКА", f"{state.hand.hand_confidence * 100:.0f}%" if state.hand.hand_visible else "—"),
+            ("КАМЕРА", f"{state.camera_fps:.0f}" if state.camera_fps > 0 else "—"),
+            ("КУРСОР", f"{state.cursor_fps:.0f}" if state.cursor_fps > 0 else "—"),
+            ("СКЕЛЕТ", f"{state.landmark_fps:.0f}" if state.landmark_fps > 0 else "—"),
+            ("КАДР", f"{state.frame_age_ms:.0f} мс"),
             ("ЗАДЕРЖКА", f"{state.latency_ms:.0f} мс"),
+            ("ЭКРАН", f"{state.screen_width}×{state.screen_height}" if state.screen_width else "—"),
         )
         for index, (label, value) in enumerate(values):
             col, row = index % 2, index // 2
             card_left = x + col * 118
-            card_top = 220 + row * 70
-            rounded_rectangle(image, (card_left, card_top, card_left + 108, card_top + 60), THEME.surface, 12)
+            card_top = 220 + row * 55
+            rounded_rectangle(image, (card_left, card_top, card_left + 108, card_top + 46), THEME.surface, 12)
             self.text.draw(image, label, (card_left + 11, card_top + 10), 9, THEME.subtle, True)
-            self.text.draw(image, value, (card_left + 11, card_top + 31), 13, THEME.text, True)
+            self.text.draw(image, value, (card_left + 11, card_top + 26), 12, THEME.text, True)
 
-        self.text.draw(image, "БЫСТРЫЕ НАСТРОЙКИ", (x, 373), 10, THEME.subtle, True)
+        self.text.draw(image, "БЫСТРЫЕ НАСТРОЙКИ", (x, 391), 10, THEME.subtle, True)
         rows = (
             ("TOGGLE_INVERSE", "Зеркальное движение", state.inverse),
             ("TOGGLE_LANDMARKS", "Скелет руки", state.show_landmarks),
         )
         for index, (action, label, enabled) in enumerate(rows):
-            top = 400 + index * 49
+            top = 416 + index * 43
             self.text.draw(image, label, (x, top + 4), 11, THEME.text)
             rect = (self.width - 58, top, self.width - 20, top + 22)
             rounded_rectangle(image, rect, THEME.accent if enabled else THEME.border, 11)
@@ -291,18 +345,56 @@ class DashboardRenderer:
             cv2.circle(image, (knob_x, top + 11), 8, (245, 245, 245), -1, cv2.LINE_AA)
             self.hit_regions[action] = rect
 
-        self.text.draw(image, "Скорость прокрутки", (x, 504), 11, THEME.text)
-        minus_rect = (self.width - 110, 496, self.width - 78, 528)
-        plus_rect = (self.width - 52, 496, self.width - 20, 528)
+        self.text.draw(image, "Скорость прокрутки", (x, 510), 11, THEME.text)
+        minus_rect = (self.width - 110, 502, self.width - 78, 534)
+        plus_rect = (self.width - 52, 502, self.width - 20, 534)
         for action, rect, label in (("SPEED_DOWN", minus_rect, "−"), ("SPEED_UP", plus_rect, "+")):
             rounded_rectangle(image, rect, THEME.surface_hover, 9)
             self.text.draw(image, label, (rect[0] + 10, rect[1] + 4), 16, THEME.text, True)
             self.hit_regions[action] = rect
-        self.text.draw(image, str(state.scroll_speed), (self.width - 75, 503), 11, THEME.muted, True)
-        zone_rect = (x, 558, self.width - 18, 604)
-        rounded_rectangle(image, zone_rect, THEME.surface_hover, 12)
-        self.text.draw(image, "Настроить зону распознавания", (x + 12, 572), 10, THEME.text, True)
-        self.hit_regions["EDIT_ZONE"] = zone_rect
+        self.text.draw(image, str(state.scroll_speed), (self.width - 75, 509), 11, THEME.muted, True)
+        camera_rect = (x, 558, self.width - 18, 608)
+        rounded_rectangle(image, camera_rect, THEME.surface_hover, 12)
+        self.text.draw(image, "Выбрать камеру", (x + 14, 570), 11, THEME.text, True)
+        camera_name = state.camera.device_name or "Текущая камера"
+        self.text.draw(image, camera_name[:28], (x + 14, 590), 9, THEME.muted)
+        self.hit_regions["CAMERA_PICKER"] = camera_rect
+
+    def _draw_camera_picker(self, image, state: DashboardState) -> None:
+        stage_left, stage_top, stage_right, stage_bottom = self.stage_rect
+        overlay = image.copy()
+        cv2.rectangle(overlay, (stage_left, stage_top), (stage_right, stage_bottom), THEME.background, -1)
+        cv2.addWeighted(overlay, 0.64, image, 0.36, 0, image)
+        width = 620
+        left = max(24, (stage_right - width) // 2)
+        top = 104
+        bottom = min(stage_bottom - 28, top + 492)
+        translucent_panel(image, (left, top, left + width, bottom), THEME.panel, 0.98, 22, THEME.border)
+        self.text.draw(image, "Выбор камеры", (left + 28, top + 24), 22, THEME.text, True)
+        self.text.draw(image, "Фактические параметры проверяются после подключения", (left + 28, top + 57), 11, THEME.muted)
+        close_rect = (left + width - 54, top + 20, left + width - 20, top + 54)
+        rounded_rectangle(image, close_rect, THEME.surface_hover, 9)
+        self.text.draw(image, "×", (close_rect[0] + 10, close_rect[1] + 2), 20, THEME.text, True)
+        self.hit_regions["CAMERA_PICKER_CLOSE"] = close_rect
+
+        devices = tuple(state.camera_devices)[:5]
+        if not devices:
+            self.text.draw(image, "Камеры не найдены", (left + 28, top + 112), 16, THEME.warning, True)
+            self.text.draw(image, "Подключите USB-камеру или телефон и повторите запуск", (left + 28, top + 145), 11, THEME.muted)
+            return
+        row_top = top + 88
+        for index, device in enumerate(devices):
+            item_top = row_top + index * 70
+            selected = device.id == state.selected_camera_id
+            rect = (left + 24, item_top, left + width - 24, item_top + 58)
+            rounded_rectangle(image, rect, THEME.surface_hover if selected else THEME.surface, 14)
+            if selected:
+                rounded_rectangle(image, rect, THEME.accent, 14, 2)
+            cv2.circle(image, (rect[0] + 22, item_top + 29), 6, THEME.success if selected else THEME.muted, -1, cv2.LINE_AA)
+            self.text.draw(image, device.name[:44], (rect[0] + 40, item_top + 10), 13, THEME.text, True)
+            detail = "Подключена" if selected else "Нажмите, чтобы проверить и подключить"
+            self.text.draw(image, detail, (rect[0] + 40, item_top + 33), 9, THEME.accent_blue if selected else THEME.muted)
+            self.hit_regions[f"CAMERA_SELECT:{device.id}"] = rect
 
     def hit_test(self, x: int, y: int) -> str | None:
         for action, (left, top, right, bottom) in self.hit_regions.items():
