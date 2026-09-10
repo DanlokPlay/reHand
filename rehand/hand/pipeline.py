@@ -9,9 +9,14 @@ import cv2
 from ..config import CURSOR_TUNING, TRACKING_TUNING
 from ..diagnostics import TrackingDiagnostics
 from ..performance import FrameRateMeter
-from .controller import HandController, MouseCommand
+from .controller import HandController, MouseCommand, PinchState
 from .cursor import AbsolutePalmMapper, AdaptiveCursorSmoother, PalmPose, PalmPoseEstimator
-from .gestures import GestureHistory, GestureObservation, observe_gestures
+from .gestures import (
+    GestureHistory,
+    GestureObservation,
+    observe_gestures,
+    pinch_landmarks_visible,
+)
 from .session import HandSession, SessionUpdate, TrackingState
 from .tracker import StableHandSelector
 
@@ -103,14 +108,41 @@ class HandTrackingPipeline:
         width: int,
         height: int,
         timestamp: float,
+        allow_margin_update: bool,
     ) -> tuple[int, int]:
         map_pose = getattr(self.cursor_mapper, "map_pose", None)
         if map_pose is not None:
-            return map_pose(pose, width, height, timestamp)
+            return map_pose(
+                pose,
+                width,
+                height,
+                timestamp,
+                allow_margin_update=allow_margin_update,
+            )
         return self.cursor_mapper.seed_absolute(pose, width, height)
 
+    def _target_near_edge(self) -> bool:
+        if self.target_position is None:
+            return False
+        screen = self.cursor_mapper.screen
+        normalized_x = (
+            self.target_position[0] - screen.left
+        ) / max(1, screen.width - 1)
+        normalized_y = (
+            self.target_position[1] - screen.top
+        ) / max(1, screen.height - 1)
+        return (
+            normalized_x <= 0.15
+            or normalized_x >= 0.85
+            or normalized_y <= 0.15
+            or normalized_y >= 0.85
+        )
+
     def _gesture_motion_target(self, observation: GestureObservation) -> float:
-        if self.controller.pinch_dragging or self.controller.drag_requested:
+        if self.controller.pinch_state in (
+            PinchState.DRAGGING,
+            PinchState.RELEASING,
+        ):
             return CURSOR_TUNING.drag_move_scale
         if observation.pinch_ready or observation.pinch_pressed:
             return CURSOR_TUNING.click_precision_move_scale
@@ -206,56 +238,59 @@ class HandTrackingPipeline:
                 self.last_pose = pose
                 acquisition = self.session.observe_landmark(
                     packet.source_timestamp,
-                    palm_safe=not selected.palm_near_edge,
+                    palm_safe=True,
                 )
-                if not selected.palm_near_edge:
-                    self.target_position = self._map_pose(
-                        pose,
-                        width,
-                        height,
-                        packet.source_timestamp,
-                    )
-                if acquisition.started:
-                    self.cursor_smoother.reset(*current_cursor, now=timestamp)
-
                 raw_observation = observe_gestures(
                     selected.landmarks,
                     already_pressed=self.controller.pinch_was_pressed,
                     dragging=self.controller.pinch_dragging,
                 )
+                pinch_active = (
+                    raw_observation.pinch_ready
+                    or raw_observation.pinch_pressed
+                    or self.controller.pinch_state != PinchState.OPEN
+                )
+                if acquisition.started:
+                    self.cursor_mapper.reset(current_cursor)
+                    self.target_position = None
+                if acquisition.state == TrackingState.TRACKED:
+                    self.target_position = self._map_pose(
+                        pose,
+                        width,
+                        height,
+                        packet.source_timestamp,
+                        allow_margin_update=(
+                            not pinch_active and not self._target_near_edge()
+                        ),
+                    )
+                if acquisition.started:
+                    self.cursor_smoother.reset(*current_cursor, now=timestamp)
+
                 session_now = self.session.update(
                     timestamp,
-                    palm_safe=not selected.palm_near_edge,
+                    palm_safe=True,
                 )
                 if session_now.state == TrackingState.TRACKED:
-                    if selected.fingertips_near_edge:
-                        commands.extend(
-                            self.controller.set_gesture_warning(
-                                selected.confidence,
-                                selected.handedness,
-                                release_actions=False,
-                                now=timestamp,
-                            )
+                    stable_observation = self.gesture_history.update(
+                        raw_observation,
+                        packet.source_timestamp,
+                    )
+                    commands.extend(
+                        self.controller.update(
+                            stable_observation,
+                            selected.confidence,
+                            selected.handedness,
+                            timestamp,
+                            pinch_available=pinch_landmarks_visible(
+                                selected.landmarks
+                            ),
                         )
-                    else:
-                        stable_observation = self.gesture_history.update(
-                            raw_observation,
-                            packet.source_timestamp,
-                        )
-                        commands.extend(
-                            self.controller.update(
-                                stable_observation,
-                                selected.confidence,
-                                selected.handedness,
-                                timestamp,
-                            )
-                        )
+                    )
                 self.desired_motion_scale = self._gesture_motion_target(
                     raw_observation
                 )
 
-        palm_safe = selected is None or not selected.palm_near_edge
-        session_update = self.session.update(timestamp, palm_safe=palm_safe)
+        session_update = self.session.update(timestamp, palm_safe=True)
         if session_update.state == TrackingState.LOST:
             if (
                 session_update.became_lost

@@ -269,6 +269,7 @@ class AbsolutePalmMapper:
         frame_width: int,
         frame_height: int,
         now: Optional[float] = None,
+        allow_margin_update: bool = True,
     ) -> tuple[int, int]:
         now = time.monotonic() if now is None else float(now)
         width = max(1.0, float(frame_width))
@@ -290,8 +291,10 @@ class AbsolutePalmMapper:
             if self.last_at is None
             else max(0.001, min(0.1, now - self.last_at))
         )
-        self.margin_x = self._smooth_margin(self.margin_x, target_margin_x, dt)
-        self.margin_y = self._smooth_margin(self.margin_y, target_margin_y, dt)
+        if self.margin_x is None or allow_margin_update:
+            self.margin_x = self._smooth_margin(self.margin_x, target_margin_x, dt)
+        if self.margin_y is None or allow_margin_update:
+            self.margin_y = self._smooth_margin(self.margin_y, target_margin_y, dt)
         self.last_at = now
         normalized_x = clamp(
             (center_x - self.margin_x) / max(1e-6, 1.0 - 2.0 * self.margin_x),

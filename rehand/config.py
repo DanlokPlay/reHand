@@ -34,6 +34,8 @@ class HandTuning:
     double_click_cooldown: float = 0.50
     double_click_window: float = 0.38
     pinch_release_delay: float = 0.06
+    pinch_drag_hold_seconds: float = 0.18
+    pinch_visibility_grace: float = 0.25
     pinch_activate_ratio: float = 0.78
     pinch_release_ratio: float = 1.10
     pinch_close_scale: float = 0.48

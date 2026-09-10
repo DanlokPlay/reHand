@@ -164,6 +164,19 @@ def tracking_point(hand_landmarks) -> tuple[float, float]:
     )
 
 
+def pinch_landmarks_visible(hand_landmarks, tolerance: float = 0.05) -> bool:
+    """Only the thumb and index chain decides whether a pinch can be trusted."""
+    try:
+        landmarks = hand_landmarks.landmark
+        return all(
+            -tolerance <= float(landmarks[index].x) <= 1.0 + tolerance
+            and -tolerance <= float(landmarks[index].y) <= 1.0 + tolerance
+            for index in (3, 4, 7, 8)
+        )
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return False
+
+
 def pinch_metrics(hand_landmarks, tuning: HandTuning = HAND_TUNING):
     landmarks = hand_landmarks.landmark
     pinch_distance = distance(landmarks[4], landmarks[8])
