@@ -3,19 +3,15 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from types import SimpleNamespace
 
 import cv2
 
-from ..config import TRACKING_TUNING
+from ..config import CURSOR_TUNING, TRACKING_TUNING
 from ..diagnostics import TrackingDiagnostics
 from ..performance import FrameRateMeter
 from .controller import HandController, MouseCommand
-from .cursor import PalmPose, PalmPoseEstimator, RelativeCursorMapper
-from .filtering import OneEuroPointFilter
-from .fusion import PalmObservation, TrackingFusion
-from .gestures import GestureHistory, observe_gestures
-from .optical_flow import FlowEstimate, PalmOpticalFlow
+from .cursor import AbsolutePalmMapper, AdaptiveCursorSmoother, PalmPose, PalmPoseEstimator
+from .gestures import GestureHistory, GestureObservation, observe_gestures
 from .session import HandSession, SessionUpdate, TrackingState
 from .tracker import StableHandSelector
 
@@ -39,27 +35,13 @@ class HandPipelineOutput:
     flow_quality: float = 0.0
 
 
-def _copy_landmarks_for_pose(hand_landmarks, source: PalmObservation, target: PalmObservation):
-    ratio = target.scale / max(1e-6, source.scale)
-    points = []
-    for point in hand_landmarks.landmark:
-        points.append(
-            SimpleNamespace(
-                x=target.x + (float(point.x) - source.x) * ratio,
-                y=target.y + (float(point.y) - source.y) * ratio,
-                z=float(getattr(point, "z", 0.0)) * ratio,
-            )
-        )
-    return SimpleNamespace(landmark=points)
-
-
 class HandTrackingPipeline:
-    """Dual-rate hand pipeline: landmarks refine, optical flow moves every frame."""
+    """Absolute hand pipeline with no accumulated motion or optical-flow drift."""
 
     def __init__(
         self,
         landmarker,
-        cursor_mapper: RelativeCursorMapper,
+        cursor_mapper: AbsolutePalmMapper,
         controller: HandController | None = None,
         diagnostics: TrackingDiagnostics | None = None,
         work_zone=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)),
@@ -70,64 +52,85 @@ class HandTrackingPipeline:
         self.diagnostics = diagnostics or TrackingDiagnostics()
         self.selector = StableHandSelector(work_zone)
         self.pose_estimator = PalmPoseEstimator()
-        self.flow = PalmOpticalFlow()
-        self.fusion = TrackingFusion()
+        self.cursor_smoother = AdaptiveCursorSmoother()
         self.session = HandSession()
-        self.position_filter = OneEuroPointFilter()
         self.gesture_history = GestureHistory()
         self.camera_meter = FrameRateMeter()
         self.cursor_meter = FrameRateMeter()
         self.landmark_meter = FrameRateMeter()
         self.last_landmark_timestamp = -1.0
         self.last_landmarks = None
+        self.last_pose: PalmPose | None = None
         self.last_confidence = 0.0
         self.last_handedness = ""
+        self.target_position: tuple[int, int] | None = None
+        self.desired_motion_scale = 1.0
+        self.motion_scale = 1.0
+        self.motion_scale_updated_at: float | None = None
         self.last_enabled = self.controller.state.enabled
-        self.motor_seed_needed = True
+        self.previous_session_state = TrackingState.LOST
         self._latest_metrics = PipelineMetrics()
         self._metrics_updated_at = 0.0
 
     def reset(self, current_cursor: tuple[int, int] | None = None) -> None:
         self.selector.reset()
         self.pose_estimator.reset()
-        self.flow.reset()
-        self.fusion.reset()
         self.session.reset()
-        self.position_filter.reset()
         self.gesture_history.reset()
         self.cursor_mapper.reset(current_cursor)
+        if current_cursor is not None:
+            self.cursor_smoother.reset(*current_cursor)
+        else:
+            self.cursor_smoother = AdaptiveCursorSmoother()
         self.last_landmark_timestamp = -1.0
         self.last_landmarks = None
+        self.last_pose = None
         self.last_confidence = 0.0
         self.last_handedness = ""
-        self.motor_seed_needed = True
+        self.target_position = None
+        self.desired_motion_scale = 1.0
+        self.motion_scale = 1.0
+        self.motion_scale_updated_at = None
+        self.previous_session_state = TrackingState.LOST
 
     def close(self) -> None:
         self.landmarker.close()
         self.diagnostics.flush()
 
-    @staticmethod
-    def _normalized_observation(selected, pose: PalmPose, width: int, height: int, timestamp: float):
-        return PalmObservation(
-            timestamp=float(timestamp),
-            x=pose.x / max(1, width),
-            y=pose.y / max(1, height),
-            scale=pose.scale / max(1.0, math.sqrt(width * height)),
-            landmarks=selected.landmarks,
-            confidence=selected.confidence,
-            palm_safe=not selected.palm_near_edge,
-            fingertips_safe=not selected.fingertips_near_edge,
-            reanchor_required=pose.reanchor_required,
-        )
+    def _map_pose(
+        self,
+        pose: PalmPose,
+        width: int,
+        height: int,
+        timestamp: float,
+    ) -> tuple[int, int]:
+        map_pose = getattr(self.cursor_mapper, "map_pose", None)
+        if map_pose is not None:
+            return map_pose(pose, width, height, timestamp)
+        return self.cursor_mapper.seed_absolute(pose, width, height)
 
-    @staticmethod
-    def _pixel_pose(observation: PalmObservation, width: int, height: int) -> PalmPose:
-        return PalmPose(
-            x=observation.x * width,
-            y=observation.y * height,
-            scale=observation.scale * math.sqrt(width * height),
-            reanchor_required=observation.reanchor_required,
+    def _gesture_motion_target(self, observation: GestureObservation) -> float:
+        if self.controller.pinch_dragging or self.controller.drag_requested:
+            return CURSOR_TUNING.drag_move_scale
+        if observation.pinch_ready or observation.pinch_pressed:
+            return CURSOR_TUNING.click_precision_move_scale
+        return 1.0
+
+    def _smooth_motion_scale(self, timestamp: float) -> float:
+        if self.motion_scale_updated_at is None:
+            self.motion_scale_updated_at = timestamp
+            self.motion_scale = self.desired_motion_scale
+            return self.motion_scale
+        dt = max(0.001, min(0.1, timestamp - self.motion_scale_updated_at))
+        self.motion_scale_updated_at = timestamp
+        seconds = (
+            CURSOR_TUNING.motion_scale_slow_seconds
+            if self.desired_motion_scale < self.motion_scale
+            else CURSOR_TUNING.motion_scale_restore_seconds
         )
+        alpha = 1.0 - math.exp(-dt / max(0.001, seconds))
+        self.motion_scale += (self.desired_motion_scale - self.motion_scale) * alpha
+        return self.motion_scale
 
     def _metrics(
         self,
@@ -161,10 +164,13 @@ class HandTrackingPipeline:
         timestamp = float(captured_at)
         source_height, source_width = frame.shape[:2]
         if source_width > TRACKING_TUNING.working_max_width:
-            scale = TRACKING_TUNING.working_max_width / source_width
+            resize_scale = TRACKING_TUNING.working_max_width / source_width
             working_frame = cv2.resize(
                 frame,
-                (TRACKING_TUNING.working_max_width, max(1, int(round(source_height * scale)))),
+                (
+                    TRACKING_TUNING.working_max_width,
+                    max(1, int(round(source_height * resize_scale))),
+                ),
                 interpolation=cv2.INTER_AREA,
             )
         else:
@@ -173,15 +179,11 @@ class HandTrackingPipeline:
         camera_fps = self.camera_meter.tick(timestamp)
         commands: list[MouseCommand] = []
         cursor_position: tuple[int, int] | None = None
-
-        flow_estimate = self.flow.update(working_frame, timestamp)
-        fusion_update = self.fusion.apply_flow(flow_estimate)
+        landmark_fps = self._latest_metrics.landmark_fps
+        selected = None
 
         self.landmarker.submit(working_frame, timestamp)
         packet = self.landmarker.latest(self.last_landmark_timestamp)
-        new_landmark = packet is not None
-        landmark_fps = 0.0
-        selected = None
         if packet is not None:
             self.last_landmark_timestamp = packet.source_timestamp
             landmark_fps = self.landmark_meter.tick(packet.source_timestamp)
@@ -192,98 +194,89 @@ class HandTrackingPipeline:
                 packet.source_timestamp,
             )
             if selected is not None:
+                self.last_landmarks = selected.landmarks
+                self.last_confidence = selected.confidence
+                self.last_handedness = selected.handedness
                 pose = self.pose_estimator.update(
                     selected.landmarks,
                     width,
                     height,
                     packet.source_timestamp,
                 )
-                observation = self._normalized_observation(
-                    selected,
-                    pose,
-                    width,
-                    height,
+                self.last_pose = pose
+                acquisition = self.session.observe_landmark(
                     packet.source_timestamp,
+                    palm_safe=not selected.palm_near_edge,
                 )
-                fusion_update = self.fusion.accept_landmark(observation, timestamp)
-                current_observation = fusion_update.pose or observation
-                transformed = _copy_landmarks_for_pose(
-                    selected.landmarks,
-                    observation,
-                    current_observation,
-                )
-                flow_seeded = self.flow.seed(working_frame, transformed, timestamp)
-                self.fusion.last_flow_timestamp = timestamp
-                session_started = self.session.observe_landmark(
-                    packet.source_timestamp,
-                    palm_safe=observation.palm_safe,
-                )
-                self.last_landmarks = selected.landmarks
-                self.last_confidence = selected.confidence
-                self.last_handedness = selected.handedness
-                if session_started.started:
-                    self.motor_seed_needed = True
-                if fusion_update.hold_required or observation.reanchor_required:
-                    self.cursor_mapper.reanchor(
-                        self._pixel_pose(current_observation, width, height)
+                if not selected.palm_near_edge:
+                    self.target_position = self._map_pose(
+                        pose,
+                        width,
+                        height,
+                        packet.source_timestamp,
                     )
-                flow_estimate = FlowEstimate(
+                if acquisition.started:
+                    self.cursor_smoother.reset(*current_cursor, now=timestamp)
+
+                raw_observation = observe_gestures(
+                    selected.landmarks,
+                    already_pressed=self.controller.pinch_was_pressed,
+                    dragging=self.controller.pinch_dragging,
+                )
+                session_now = self.session.update(
                     timestamp,
-                    reliable=flow_seeded,
-                    tracked_points=(self.flow.previous_points.shape[0] if flow_seeded else 0),
-                    inlier_ratio=1.0 if flow_seeded else 0.0,
-                    forward_backward_error=0.0 if flow_seeded else float("inf"),
+                    palm_safe=not selected.palm_near_edge,
+                )
+                if session_now.state == TrackingState.TRACKED:
+                    if selected.fingertips_near_edge:
+                        commands.extend(
+                            self.controller.set_gesture_warning(
+                                selected.confidence,
+                                selected.handedness,
+                                release_actions=False,
+                                now=timestamp,
+                            )
+                        )
+                    else:
+                        stable_observation = self.gesture_history.update(
+                            raw_observation,
+                            packet.source_timestamp,
+                        )
+                        commands.extend(
+                            self.controller.update(
+                                stable_observation,
+                                selected.confidence,
+                                selected.handedness,
+                                timestamp,
+                            )
+                        )
+                self.desired_motion_scale = self._gesture_motion_target(
+                    raw_observation
                 )
 
-        current_observation = self.fusion.current
-        palm_safe = current_observation.palm_safe if current_observation is not None else False
-        session_update = self.session.update(
-            timestamp,
-            flow_valid=flow_estimate.reliable,
-            palm_safe=palm_safe,
-        )
-
-        if selected is not None and session_update.state != TrackingState.LOST:
-            raw_observation = observe_gestures(
-                selected.landmarks,
-                already_pressed=self.controller.pinch_was_pressed,
-                dragging=self.controller.pinch_dragging,
-            )
-            stable_observation = self.gesture_history.update(raw_observation, timestamp)
-            gestures_allowed = (
-                session_update.new_gestures_allowed
-                and not selected.fingertips_near_edge
-                and not fusion_update.hold_required
-            )
-            commands.extend(
-                self.controller.update(
-                    stable_observation,
-                    selected.confidence,
-                    selected.handedness,
-                    timestamp,
-                    allow_new_actions=gestures_allowed,
-                )
-            )
+        palm_safe = selected is None or not selected.palm_near_edge
+        session_update = self.session.update(timestamp, palm_safe=palm_safe)
         if session_update.state == TrackingState.LOST:
-            if session_update.became_lost or self.controller.state.mouse_pressed:
+            if (
+                session_update.became_lost
+                or self.previous_session_state != TrackingState.LOST
+                or self.controller.state.mouse_pressed
+            ):
                 commands.extend(self.controller.set_hand_missing(timestamp))
                 self.gesture_history.reset()
-                self.flow.reset()
-                self.fusion.reset()
+                self.selector.reset()
                 self.pose_estimator.reset()
                 self.cursor_mapper.reset(current_cursor)
-                self.position_filter.reset()
-                self.motor_seed_needed = True
+                self.cursor_smoother.reset(*current_cursor, now=timestamp)
+                self.target_position = None
+                self.last_pose = None
                 self.last_landmarks = None
-        elif session_update.state == TrackingState.PREDICTED:
-            commands.extend(
-                self.controller.set_predicted(
-                    self.last_confidence,
-                    self.last_handedness,
-                    timestamp,
-                )
-            )
+                self.desired_motion_scale = 1.0
+                self.motion_scale = 1.0
+                self.motion_scale_updated_at = timestamp
         elif session_update.state == TrackingState.HOLD:
+            if self.previous_session_state != TrackingState.HOLD:
+                self.cursor_smoother.reset(*current_cursor, now=timestamp)
             commands.extend(
                 self.controller.set_tracking_hold(
                     self.last_confidence,
@@ -291,81 +284,62 @@ class HandTrackingPipeline:
                     timestamp,
                 )
             )
-        elif selected is not None and selected.fingertips_near_edge:
-            commands.extend(
-                self.controller.set_gesture_warning(
-                    selected.confidence,
-                    selected.handedness,
-                    release_actions=False,
-                    now=timestamp,
-                )
-            )
 
         if self.controller.state.enabled != self.last_enabled:
             self.last_enabled = self.controller.state.enabled
-            self.motor_seed_needed = self.controller.state.enabled
-            self.cursor_mapper.reset(current_cursor)
-            self.position_filter.reset()
+            self.cursor_smoother.reset(*current_cursor, now=timestamp)
 
-        if current_observation is not None:
-            raw_pixel_pose = self._pixel_pose(current_observation, width, height)
-            if self.controller.pointer_motion_allowed and session_update.cursor_allowed:
-                if self.motor_seed_needed:
-                    cursor_position = self.cursor_mapper.seed_absolute(
-                        raw_pixel_pose,
-                        width,
-                        height,
-                    )
-                    self.position_filter.reset(
-                        raw_pixel_pose.x,
-                        raw_pixel_pose.y,
-                        timestamp,
-                    )
-                    self.motor_seed_needed = False
-                elif not fusion_update.hold_required:
-                    filtered_x, filtered_y = self.position_filter.update(
-                        raw_pixel_pose.x,
-                        raw_pixel_pose.y,
-                        timestamp,
-                    )
-                    cursor_position = self.cursor_mapper.update(
-                        PalmPose(
-                            filtered_x,
-                            filtered_y,
-                            raw_pixel_pose.scale,
-                            raw_pixel_pose.reanchor_required,
-                        )
-                    )
-            elif self.cursor_mapper.anchored:
-                self.cursor_mapper.reanchor(raw_pixel_pose)
+        motion_scale = self._smooth_motion_scale(timestamp)
+        if (
+            self.controller.pointer_motion_allowed
+            and session_update.cursor_allowed
+            and self.target_position is not None
+        ):
+            cursor_position = self.cursor_smoother.update(
+                self.target_position[0],
+                self.target_position[1],
+                timestamp,
+                movement_scale=motion_scale,
+            )
 
-        cursor_fps = self.cursor_meter.tick(timestamp) if cursor_position is not None else 0.0
-        if not new_landmark:
-            landmark_fps = self._latest_metrics.landmark_fps
+        cursor_fps = (
+            self.cursor_meter.tick(timestamp)
+            if cursor_position is not None
+            else self._latest_metrics.cursor_fps
+        )
         metrics = self._metrics(
             time.monotonic() if now is None else frame_started_at,
             timestamp,
             frame_started_at,
             camera_fps,
-            cursor_fps or self._latest_metrics.cursor_fps,
-            landmark_fps or self._latest_metrics.landmark_fps,
+            cursor_fps,
+            landmark_fps,
         )
+        self.previous_session_state = session_update.state
         self.controller.state.tracking_state = session_update.state.value
         self.controller.state.session_id = session_update.session_id
-        self.controller.state.flow_quality = flow_estimate.quality
+        self.controller.state.flow_quality = 0.0
         if cursor_position is not None:
             self.controller.state.cursor_x, self.controller.state.cursor_y = cursor_position
+
+        palm_x = None
+        palm_y = None
+        palm_scale = None
+        if self.last_pose is not None:
+            palm_x = self.last_pose.x / max(1, width)
+            palm_y = self.last_pose.y / max(1, height)
+            palm_scale = self.last_pose.scale / max(1.0, math.sqrt(width * height))
         self.diagnostics.record(
             timestamp=timestamp,
             state=session_update.state.value,
             session_id=session_update.session_id,
             landmark_timestamp=(packet.source_timestamp if packet is not None else None),
-            flow_points=flow_estimate.tracked_points,
-            flow_quality=flow_estimate.quality,
-            flow_fb_error=flow_estimate.forward_backward_error,
-            palm_x=(current_observation.x if current_observation is not None else None),
-            palm_y=(current_observation.y if current_observation is not None else None),
-            palm_scale=(current_observation.scale if current_observation is not None else None),
+            flow_points=0,
+            flow_quality=0.0,
+            flow_fb_error=None,
+            palm_x=palm_x,
+            palm_y=palm_y,
+            palm_scale=palm_scale,
             cursor_position=cursor_position,
             commands=[command.type.value for command in commands],
             camera_fps=metrics.camera_fps,
@@ -380,5 +354,5 @@ class HandTrackingPipeline:
             self.last_landmarks,
             session_update,
             metrics,
-            flow_estimate.quality,
+            0.0,
         )

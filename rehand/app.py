@@ -21,7 +21,7 @@ from .gaze import heatmap as gaze_heatmap
 from .gaze import tracker as gaze_tracker
 from .gaze.core import *  # Existing gaze/heatmap behavior is preserved during extraction.
 from .hand.controller import CommandType, HandController
-from .hand.cursor import RelativeCursorMapper, ScreenRect
+from .hand.cursor import AbsolutePalmMapper, ScreenRect
 from .hand.landmarker import AsyncHandLandmarker, LegacySynchronousHandLandmarker
 from .hand.pipeline import HandTrackingPipeline
 from .hand.tracker import face_exclusion_boxes
@@ -72,7 +72,7 @@ class RuntimeState:
 state = RuntimeState()
 dashboard_state = DashboardState()
 hand_controller = HandController()
-cursor_mapper: RelativeCursorMapper
+cursor_mapper: AbsolutePalmMapper
 hand_pipeline: Optional[HandTrackingPipeline] = None
 heatmap_panel = HeatmapControlPanel()
 cursor_panel = CursorControlPanel()
@@ -429,7 +429,7 @@ def run() -> int:
         hands = LegacySynchronousHandLandmarker(hands)
 
     primary_monitor = select_primary_monitor(get_monitors())
-    cursor_mapper = RelativeCursorMapper(
+    cursor_mapper = AbsolutePalmMapper(
         ScreenRect(primary_monitor.x, primary_monitor.y, primary_monitor.width, primary_monitor.height),
         inverse_x=hand_inverse,
     )

@@ -133,6 +133,8 @@ class PalmPose:
     y: float
     scale: float
     reanchor_required: bool = False
+    half_width: float = 0.0
+    half_height: float = 0.0
 
 
 class PalmPoseEstimator:
@@ -182,8 +184,12 @@ class PalmPoseEstimator:
         now = time.monotonic() if now is None else now
         landmarks = hand_landmarks.landmark
         support = [landmarks[index] for index in self.SUPPORT_INDICES]
-        center_x = sum(point.x for point in support) / len(support)
-        center_y = sum(point.y for point in support) / len(support)
+        # Wrist + middle-finger MCP was the most stable control point in the
+        # earlier absolute implementation. Finger tips and pinch geometry do
+        # not participate, so forming a gesture cannot move the pointer by
+        # itself.
+        center_x = (landmarks[0].x + landmarks[9].x) / 2.0
+        center_y = (landmarks[0].y + landmarks[9].y) / 2.0
         stable_x, stable_y = self.center_history.update(center_x, center_y, now)
         candidates = [
             self._pixel_distance(landmarks[first], landmarks[second], frame_width, frame_height)
@@ -204,11 +210,106 @@ class PalmPoseEstimator:
                 alpha = 1.0 - math.exp(-dt / max(0.001, self.scale_smoothing_seconds))
                 self.smoothed_scale += (raw_scale - self.smoothed_scale) * alpha
         self.last_at = now
+        stable_pixel_x = stable_x * frame_width
+        stable_pixel_y = stable_y * frame_height
+        raw_pixel_x = center_x * frame_width
+        raw_pixel_y = center_y * frame_height
+        half_width = max(
+            abs(float(point.x) * frame_width - raw_pixel_x) for point in support
+        )
+        half_height = max(
+            abs(float(point.y) * frame_height - raw_pixel_y) for point in support
+        )
         return PalmPose(
-            stable_x * frame_width,
-            stable_y * frame_height,
+            stable_pixel_x,
+            stable_pixel_y,
             self.smoothed_scale,
             reanchor_required,
+            half_width,
+            half_height,
+        )
+
+
+class AbsolutePalmMapper:
+    """Map a stable palm pose to one unambiguous point on the primary screen."""
+
+    def __init__(
+        self,
+        screen: ScreenRect,
+        inverse_x: bool = True,
+        tuning: CursorTuning = CURSOR_TUNING,
+    ) -> None:
+        self.screen = screen
+        self.inverse_x = inverse_x
+        self.tuning = tuning
+        self.margin_x: Optional[float] = None
+        self.margin_y: Optional[float] = None
+        self.last_at: Optional[float] = None
+
+    def reset(self, _current_cursor: Optional[tuple[int, int]] = None) -> None:
+        self.margin_x = None
+        self.margin_y = None
+        self.last_at = None
+
+    @property
+    def anchored(self) -> bool:
+        return self.margin_x is not None and self.margin_y is not None
+
+    def _smooth_margin(self, current: Optional[float], target: float, dt: float) -> float:
+        if current is None:
+            return target
+        alpha = 1.0 - math.exp(
+            -dt / max(0.001, self.tuning.absolute_margin_smoothing_seconds)
+        )
+        return current + (target - current) * alpha
+
+    def map_pose(
+        self,
+        pose: PalmPose,
+        frame_width: int,
+        frame_height: int,
+        now: Optional[float] = None,
+    ) -> tuple[int, int]:
+        now = time.monotonic() if now is None else float(now)
+        width = max(1.0, float(frame_width))
+        height = max(1.0, float(frame_height))
+        center_x = clamp(pose.x / width, 0.0, 1.0)
+        center_y = clamp(pose.y / height, 0.0, 1.0)
+        target_margin_x = clamp(
+            pose.half_width / width + self.tuning.absolute_margin_safety,
+            self.tuning.absolute_margin_minimum,
+            self.tuning.absolute_margin_maximum,
+        )
+        target_margin_y = clamp(
+            pose.half_height / height + self.tuning.absolute_margin_safety,
+            self.tuning.absolute_margin_minimum,
+            self.tuning.absolute_margin_maximum,
+        )
+        dt = (
+            0.0
+            if self.last_at is None
+            else max(0.001, min(0.1, now - self.last_at))
+        )
+        self.margin_x = self._smooth_margin(self.margin_x, target_margin_x, dt)
+        self.margin_y = self._smooth_margin(self.margin_y, target_margin_y, dt)
+        self.last_at = now
+        normalized_x = clamp(
+            (center_x - self.margin_x) / max(1e-6, 1.0 - 2.0 * self.margin_x),
+            0.0,
+            1.0,
+        )
+        normalized_y = clamp(
+            (center_y - self.margin_y) / max(1e-6, 1.0 - 2.0 * self.margin_y),
+            0.0,
+            1.0,
+        )
+        if self.inverse_x:
+            normalized_x = 1.0 - normalized_x
+        return (
+            self.screen.left
+            + int(round(normalized_x * max(0, self.screen.width - 1))),
+            self.screen.top
+            + int(round(normalized_y * max(0, self.screen.height - 1))),
         )
 
 

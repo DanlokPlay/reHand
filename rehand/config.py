@@ -84,7 +84,14 @@ class CursorTuning:
     edge_overscan: float = 0.28
     edge_slowdown_margin: float = 0.12
     edge_slowdown_factor: float = 0.55
-    click_precision_move_scale: float = 0.28
+    click_precision_move_scale: float = 0.42
+    drag_move_scale: float = 0.72
+    motion_scale_slow_seconds: float = 0.06
+    motion_scale_restore_seconds: float = 0.14
+    absolute_margin_minimum: float = 0.05
+    absolute_margin_maximum: float = 0.24
+    absolute_margin_safety: float = 0.04
+    absolute_margin_smoothing_seconds: float = 0.35
     one_euro_min_cutoff: float = 1.25
     one_euro_beta: float = 0.012
     one_euro_derivative_cutoff: float = 1.0
@@ -94,7 +101,9 @@ class CursorTuning:
 class TrackingTuning:
     tracked_landmark_age: float = 0.120
     predicted_landmark_age: float = 0.220
-    lost_after: float = 0.350
+    lost_after: float = 0.250
+    acquisition_detections: int = 2
+    acquisition_max_gap: float = 0.180
     fusion_correction_seconds: float = 0.080
     fusion_max_correction_palms: float = 0.25
     history_seconds: float = 0.40

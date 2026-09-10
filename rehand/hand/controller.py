@@ -315,9 +315,6 @@ class HandController:
             else self.tuning.click_confidence_activate
         )
         pinch_pressed = self.pinch_confidence >= pinch_threshold
-        if observation.pinch_deep and not self.pinch_was_pressed:
-            self.pinch_confidence = 1.0
-            pinch_pressed = True
         if pinch_pressed and not self.pinch_was_pressed:
             self.pinch_started_at = now
             if not self.state.mouse_pressed:
