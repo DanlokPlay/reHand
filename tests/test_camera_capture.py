@@ -2,7 +2,11 @@ import threading
 
 import numpy as np
 
-from rehand.camera import LatestFrameBuffer
+from rehand.camera import (
+    LatestFrameBuffer,
+    is_virtual_camera_placeholder,
+    normalize_camera_frame,
+)
 
 
 def test_latest_frame_buffer_drops_intermediate_frames():
@@ -33,3 +37,42 @@ def test_latest_frame_buffer_close_unblocks_waiter():
     waiter.join(timeout=0.5)
 
     assert finished.is_set()
+
+
+def test_camera_frame_normalizer_keeps_bgr_without_copy():
+    frame = np.zeros((4, 5, 3), dtype=np.uint8)
+
+    assert normalize_camera_frame(frame) is frame
+
+
+def test_camera_frame_normalizer_converts_gray_and_bgra():
+    gray = np.full((4, 5), 10, dtype=np.uint8)
+    bgra = np.zeros((4, 5, 4), dtype=np.uint8)
+    bgra[:, :, :3] = (3, 7, 11)
+
+    normalized_gray = normalize_camera_frame(gray)
+    normalized_bgra = normalize_camera_frame(bgra)
+
+    assert normalized_gray.shape == (4, 5, 3)
+    assert normalized_gray[0, 0].tolist() == [10, 10, 10]
+    assert normalized_bgra.shape == (4, 5, 3)
+    assert normalized_bgra[0, 0].tolist() == [3, 7, 11]
+
+
+def test_camera_frame_normalizer_rejects_unsupported_layouts():
+    assert normalize_camera_frame(np.zeros((4, 5, 2), dtype=np.uint8)) is None
+    assert normalize_camera_frame(np.zeros((4, 5, 3), dtype=np.uint16)) is None
+
+
+def test_uniform_droidcam_green_frame_is_detected_as_placeholder():
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[:, :, 1] = 77
+
+    assert is_virtual_camera_placeholder(frame)
+
+
+def test_real_image_with_green_content_is_not_a_placeholder():
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    frame[:, :, 1] = np.arange(160, dtype=np.uint8)
+
+    assert not is_virtual_camera_placeholder(frame)

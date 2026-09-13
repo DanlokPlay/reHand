@@ -5,6 +5,7 @@ from rehand.camera import (
     CameraCandidate,
     CameraService,
     camera_backend_order,
+    camera_fourcc_order,
     choose_best_resolution,
     choose_camera_candidate,
 )
@@ -42,6 +43,14 @@ def test_fastest_camera_candidate_is_used_when_all_are_slow():
 
 def test_media_foundation_is_the_default_backend():
     assert camera_backend_order()[0] == cv2.CAP_MSMF
+
+
+def test_virtual_camera_uses_native_format_before_forced_fourcc():
+    assert camera_fourcc_order(is_virtual=True) == ("", "YUY2", "MJPG")
+
+
+def test_physical_camera_keeps_mjpg_fast_path():
+    assert camera_fourcc_order(is_virtual=False) == ("MJPG", "", "YUY2")
 
 
 def test_legacy_camera_profile_is_reprobed(tmp_path):

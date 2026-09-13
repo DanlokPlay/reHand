@@ -198,6 +198,8 @@ def _camera_service_for(device: CameraDevice | None) -> CameraService:
         device_id=device.id,
         device_name=device.name,
         preferred_backend=device.backend,
+        device_sources=device.available_sources,
+        is_virtual=device.is_virtual,
     )
 
 

@@ -22,6 +22,13 @@ class CameraFormat:
 
 
 @dataclass(frozen=True)
+class CameraSource:
+    index: int
+    backend: int
+    path: str = ""
+
+
+@dataclass(frozen=True)
 class CameraDevice:
     id: str
     index: int
@@ -29,6 +36,17 @@ class CameraDevice:
     name: str
     path: str = ""
     formats: tuple[CameraFormat, ...] = field(default_factory=tuple)
+    sources: tuple[CameraSource, ...] = field(default_factory=tuple)
+
+    @property
+    def is_virtual(self) -> bool:
+        return self.id.startswith("virtual:")
+
+    @property
+    def available_sources(self) -> tuple[CameraSource, ...]:
+        if self.sources:
+            return self.sources
+        return (CameraSource(self.index, self.backend, self.path),)
 
 
 @dataclass(frozen=True)

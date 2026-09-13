@@ -6,6 +6,21 @@ from ..config import CAMERA_MINIMUM_FPS
 from .models import CameraCandidate, CameraProfile
 
 
+def camera_fourcc_order(
+    is_virtual: bool,
+    saved_fourcc: str = "",
+) -> tuple[str, ...]:
+    """Return FOURCC attempts; an empty value keeps the driver's native mode."""
+    preferred = ("", "YUY2", "MJPG") if is_virtual else ("MJPG", "", "YUY2")
+    order: list[str] = []
+    if saved_fourcc:
+        order.append(saved_fourcc)
+    for fourcc in preferred:
+        if fourcc not in order:
+            order.append(fourcc)
+    return tuple(order)
+
+
 def camera_backend_order(profile: CameraProfile | None = None) -> tuple[int, ...]:
     order: list[int] = []
     if profile and profile.measured_fps >= CAMERA_MINIMUM_FPS:
