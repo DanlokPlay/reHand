@@ -5,7 +5,6 @@ import time
 from typing import Optional
 
 import cv2
-import mediapipe as mp
 import numpy as np
 from screeninfo import get_monitors
 
@@ -93,7 +92,7 @@ space_key_pressed = False
 def initialize_mediapipe():
     hand_model = AsyncHandLandmarker()
     face_model = TasksFaceLandmarker()
-    return hand_model, mp.tasks.vision.drawing_utils, face_model, None, None
+    return hand_model, None, face_model, None, None
 
 
 def resize_image(image, target_width: int, target_height: int):
