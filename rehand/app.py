@@ -24,6 +24,7 @@ from .gaze import core as gaze_core
 from .gaze import heatmap as gaze_heatmap
 from .gaze import tracker as gaze_tracker
 from .gaze.core import *  # Existing gaze/heatmap behavior is preserved during extraction.
+from .gaze.landmarker import TasksFaceLandmarker
 from .hand.controller import CommandType, HandController
 from .hand.cursor import AbsolutePalmMapper, ScreenRect
 from .hand.landmarker import AsyncHandLandmarker, LegacySynchronousHandLandmarker
@@ -90,31 +91,9 @@ space_key_pressed = False
 
 
 def initialize_mediapipe():
-    try:
-        hand_model = AsyncHandLandmarker()
-    except (FileNotFoundError, RuntimeError, ValueError):
-        legacy_model = mp.solutions.hands.Hands(
-            max_num_hands=1,
-            model_complexity=0,
-            min_detection_confidence=0.58,
-            min_tracking_confidence=0.50,
-        )
-        hand_model = LegacySynchronousHandLandmarker(legacy_model)
-    face_model = mp.solutions.face_mesh.FaceMesh(
-        max_num_faces=1,
-        refine_landmarks=True,
-        min_detection_confidence=0.5,
-        min_tracking_confidence=0.3,
-    )
-    pose_api = mp.solutions.pose
-    pose_model = pose_api.Pose(
-        static_image_mode=False,
-        model_complexity=1,
-        smooth_landmarks=True,
-        min_detection_confidence=0.5,
-        min_tracking_confidence=0.5,
-    )
-    return hand_model, mp.solutions.drawing_utils, face_model, pose_model, pose_api
+    hand_model = AsyncHandLandmarker()
+    face_model = TasksFaceLandmarker()
+    return hand_model, mp.tasks.vision.drawing_utils, face_model, None, None
 
 
 def resize_image(image, target_width: int, target_height: int):

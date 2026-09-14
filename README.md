@@ -70,4 +70,4 @@ py -3.12 main.py
 
 ## Сборка EXE
 
-Установите PyInstaller и запустите `build_onefile_exe.bat`. Официальная модель MediaPipe из `assets/hand_landmarker.task` включается в сборку автоматически. Готовый файл появится в `dist/reHand.exe`.
+Установите PyInstaller и запустите `build_onefile_exe.bat`. Официальные модели MediaPipe для руки и лица из папки `assets` включаются в сборку автоматически. Готовый файл появится в `dist/reHand.exe`.
