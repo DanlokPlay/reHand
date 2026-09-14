@@ -68,7 +68,11 @@ class LoadingRenderer:
         self.text.draw(canvas, stage.value, (left + 32, top + 118), 20, THEME.text, True)
         self.text.draw(
             canvas,
-            "Первый запуск может занять немного больше времени",
+            (
+                f"Проверяем: {status.device_name[:42]}"
+                if status.device_name
+                else "Автоматически подбираем доступную камеру"
+            ),
             (left + 32, top + 151),
             13,
             THEME.muted,

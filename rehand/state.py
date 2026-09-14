@@ -80,3 +80,7 @@ class DashboardState:
     camera_panel_open: bool = False
     camera_devices: tuple[object, ...] = field(default_factory=tuple)
     selected_camera_id: str = ""
+    camera_picker_device_id: str = ""
+    camera_resolutions: tuple[object, ...] = field(default_factory=tuple)
+    camera_switching: bool = False
+    camera_message: str = ""

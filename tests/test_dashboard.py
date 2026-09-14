@@ -26,6 +26,11 @@ def test_dashboard_camera_picker_exposes_device_actions():
         camera_panel_open=True,
         camera_devices=(device,),
         selected_camera_id="usb-phone",
+        camera_picker_device_id="usb-phone",
+        camera_resolutions=(
+            SimpleNamespace(width=1280, height=720),
+            SimpleNamespace(width=1920, height=1080),
+        ),
         camera_fps=60.0,
         cursor_fps=59.0,
         landmark_fps=24.0,
@@ -37,7 +42,8 @@ def test_dashboard_camera_picker_exposes_device_actions():
 
     assert image.shape == (720, 1280, 3)
     assert "CAMERA_PICKER_CLOSE" in renderer.hit_regions
-    assert "CAMERA_SELECT:usb-phone" in renderer.hit_regions
+    assert "CAMERA_DEVICE:usb-phone" in renderer.hit_regions
+    assert "CAMERA_RESOLUTION:1280x720" in renderer.hit_regions
 
 
 def test_dashboard_replaces_zone_editor_with_camera_picker():

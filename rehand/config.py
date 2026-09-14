@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,17 +9,20 @@ WINDOW_NAME = "reHand"
 TARGET_WIDTH = 1280
 TARGET_HEIGHT = 720
 CAMERA_INDEX = 0
-CAMERA_PROFILE_PATH = Path("camera_profile.json")
+CAMERA_PROFILE_PATH = (
+    Path(os.environ.get("LOCALAPPDATA", Path.home()))
+    / "reHand"
+    / "camera_profile.json"
+)
 CAMERA_CANDIDATE_MODES = (
-    # For hand control, a real 60 FPS feed is more useful than an upscaled
-    # high-resolution virtual-camera mode. Probe the low-latency modes first.
+    # The first mode is the predictable low-latency default. Remaining modes
+    # are fallbacks and choices exposed by the camera panel.
     (1280, 720),
     (1920, 1080),
     (2560, 1440),
     (3840, 2160),
     (1600, 1200),
     (1280, 960),
-    (1280, 720),
     (1024, 768),
     (960, 540),
     (800, 600),
@@ -26,7 +30,7 @@ CAMERA_CANDIDATE_MODES = (
     (640, 360),
     (320, 240),
 )
-CAMERA_TARGET_FPS = 60
+CAMERA_TARGET_FPS = 30
 CAMERA_MINIMUM_FPS = 24.0
 
 

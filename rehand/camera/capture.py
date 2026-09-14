@@ -78,6 +78,14 @@ def is_virtual_camera_placeholder(frame) -> bool:
     )
 
 
+def virtual_stream_is_stalled(samples: list[np.ndarray] | tuple[np.ndarray, ...]) -> bool:
+    """Return true when a virtual camera repeats one exact preview frame."""
+    if len(samples) < 3:
+        return False
+    first = samples[0]
+    return all(np.array_equal(first, sample) for sample in samples[1:])
+
+
 class LatestFrameBuffer:
     """A one-slot thread-safe buffer that never applies backpressure."""
 
@@ -139,6 +147,8 @@ class CameraService:
         preferred_backend: int | None = None,
         device_sources: tuple[CameraSource, ...] = (),
         is_virtual: bool = False,
+        strict_resolution: bool = False,
+        use_saved_profile: bool = True,
     ) -> None:
         self.device_index = device_index
         self.device_id = device_id
@@ -146,10 +156,12 @@ class CameraService:
         self.preferred_backend = preferred_backend
         self.device_sources = tuple(device_sources)
         self.is_virtual = bool(is_virtual)
+        self.strict_resolution = bool(strict_resolution)
+        self.use_saved_profile = bool(use_saved_profile)
         self.profile_path = Path(profile_path)
         self.candidate_modes = candidate_modes
         self.capture: Optional[cv2.VideoCapture] = None
-        self.status = CameraStatus()
+        self.status = CameraStatus(device_id=device_id, device_name=device_name)
         self._prefetched_frame = None
         self._prefetched_timestamp = 0.0
         self._lock = threading.RLock()
@@ -188,6 +200,7 @@ class CameraService:
 
     def _save_profile(self, profile: CameraProfile) -> None:
         try:
+            self.profile_path.parent.mkdir(parents=True, exist_ok=True)
             temp_path = self.profile_path.with_suffix(self.profile_path.suffix + ".tmp")
             temp_path.write_text(
                 json.dumps(asdict(profile), ensure_ascii=False, indent=2),
@@ -236,6 +249,7 @@ class CameraService:
         valid_shapes: set[tuple[int, ...]] = set()
         successful_samples = 0
         placeholder_seen = False
+        virtual_samples: list[np.ndarray] = []
         total_samples = max(3, sample_count)
         warmup_count = 3
         for index in range(warmup_count + total_samples):
@@ -254,10 +268,15 @@ class CameraService:
                 timestamps.append(captured_at)
                 successful_samples += 1
                 valid_shapes.add(frame.shape)
+                if self.is_virtual:
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    virtual_samples.append(
+                        cv2.resize(gray, (32, 18), interpolation=cv2.INTER_AREA)
+                    )
             latest_frame = frame
             latest_timestamp = captured_at
             actual_height, actual_width = frame.shape[:2]
-        if placeholder_seen:
+        if placeholder_seen or virtual_stream_is_stalled(virtual_samples):
             return CameraProbe(placeholder=True)
         if latest_frame is None or successful_samples <= 0 or len(valid_shapes) > 1:
             return CameraProbe()
@@ -351,7 +370,7 @@ class CameraService:
     def open(self, callback: Optional[ProgressCallback] = None) -> CameraStatus:
         self.close()
         self._notify(StartupStage.CAMERA, callback)
-        profile = self._load_profile()
+        profile = self._load_profile() if self.use_saved_profile else None
         backend_order = list(camera_backend_order(profile))
         if self.preferred_backend is not None and (
             profile is None or profile.measured_fps < CAMERA_MINIMUM_FPS
@@ -408,6 +427,12 @@ class CameraService:
                 if probe.width <= 0 or probe.height <= 0:
                     capture.release()
                     continue
+                if self.strict_resolution and (probe.width, probe.height) != (
+                    width,
+                    height,
+                ):
+                    capture.release()
+                    continue
                 candidate = CameraCandidate(
                     backend=backend,
                     fourcc=fourcc,
@@ -436,7 +461,10 @@ class CameraService:
         if selected is None:
             self._prefetched_frame = None
             error = "Камера не найдена или уже используется другим приложением."
-            if virtual_placeholder_seen:
+            if self.strict_resolution and self.candidate_modes:
+                width, height = self.candidate_modes[0]
+                error = f"Режим {width}×{height} недоступен для этой камеры."
+            elif virtual_placeholder_seen:
                 error = (
                     "Виртуальная камера подключена, но не передаёт видео. "
                     "Перезапустите DroidCam Client и попробуйте снова."
@@ -444,6 +472,8 @@ class CameraService:
             self.status = CameraStatus(
                 stage=StartupStage.ERROR,
                 error=error,
+                device_id=self.device_id,
+                device_name=self.device_name,
             )
             return self.status
         capture = self._open_capture(selected.backend)
@@ -451,6 +481,8 @@ class CameraService:
             self.status = CameraStatus(
                 stage=StartupStage.ERROR,
                 error="Камера перестала отвечать во время настройки.",
+                device_id=self.device_id,
+                device_name=self.device_name,
             )
             return self.status
         probe = self._apply_mode(
@@ -472,11 +504,23 @@ class CameraService:
             device_name=self.device_name,
             read_success_ratio=probe.read_success_ratio,
         )
-        if probe.width <= 0 or probe.height <= 0:
+        expected_resolution = (selected.width, selected.height)
+        if (
+            probe.width <= 0
+            or probe.height <= 0
+            or self.strict_resolution
+            and (probe.width, probe.height) != expected_resolution
+        ):
             capture.release()
             self.status = CameraStatus(
                 stage=StartupStage.ERROR,
-                error="Камера подключена, но не удалось получить изображение.",
+                error=(
+                    f"Режим {expected_resolution[0]}×{expected_resolution[1]} недоступен."
+                    if self.strict_resolution
+                    else "Камера подключена, но не удалось получить изображение."
+                ),
+                device_id=self.device_id,
+                device_name=self.device_name,
             )
             return self.status
         self._prefetched_frame = probe.frame
@@ -518,7 +562,10 @@ class CameraService:
 class AsyncCameraLoader:
     def __init__(self, service: CameraService) -> None:
         self.service = service
-        self.status = CameraStatus()
+        self.status = CameraStatus(
+            device_id=service.device_id,
+            device_name=service.device_name,
+        )
         self.done = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()

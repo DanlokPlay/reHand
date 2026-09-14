@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from rehand import app
+from rehand.camera import CameraDevice
 from rehand.state import CameraStatus, StartupStage
 
 from .helpers import Handedness, v_hand
@@ -129,3 +130,66 @@ def test_hand_mode_runs_one_frame_without_hardware(monkeypatch):
     monkeypatch.setattr(app, "_wait_for_startup", startup)
     assert app.run() == 0
     assert FakeWindow.last_instance.frames_shown == 1
+
+
+def test_startup_automatically_uses_next_camera_after_failure(monkeypatch):
+    bad = CameraDevice("bad", 0, app.cv2.CAP_MSMF, "Недоступная")
+    good = CameraDevice("good", 1, app.cv2.CAP_MSMF, "Рабочая")
+
+    class Service:
+        def __init__(self, camera):
+            self.device_id = camera.id
+            self.device_name = camera.name
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class Loader:
+        def __init__(self, service):
+            self.service = service
+            self.done = SimpleNamespace(is_set=lambda: True)
+
+        def start(self):
+            return None
+
+        def snapshot(self):
+            if self.service.device_id == "bad":
+                return CameraStatus(
+                    stage=StartupStage.ERROR,
+                    error="Недоступна",
+                    device_id="bad",
+                    device_name="Недоступная",
+                )
+            return CameraStatus(
+                stage=StartupStage.READY,
+                ready=True,
+                width=1280,
+                height=720,
+                fps=30.0,
+                device_id="good",
+                device_name="Рабочая",
+            )
+
+    app.camera_devices = (bad, good)
+    app.selected_camera_id = ""
+    app.startup_action = None
+    app.loading_renderer = SimpleNamespace(
+        draw=lambda *_args: np.zeros((720, 1280, 3), dtype=np.uint8)
+    )
+    app.window = SimpleNamespace(
+        show=lambda _frame: None,
+        is_closed=lambda: False,
+    )
+    monkeypatch.setattr(app, "AsyncCameraLoader", Loader)
+    monkeypatch.setattr(app, "_camera_service_for", lambda camera, **_kwargs: Service(camera))
+    monkeypatch.setattr(app, "load_saved_camera_profile", lambda: None)
+    monkeypatch.setattr(app.cv2, "setMouseCallback", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(app.cv2, "waitKey", lambda *_args, **_kwargs: -1)
+
+    models = (object(), object(), object(), object(), object())
+    result = app._wait_for_startup(existing_models=models)
+
+    assert result == models
+    assert app.selected_camera_id == "good"
+    assert app.camera_service.device_id == "good"

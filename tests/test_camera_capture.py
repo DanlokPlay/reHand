@@ -6,6 +6,7 @@ from rehand.camera import (
     LatestFrameBuffer,
     is_virtual_camera_placeholder,
     normalize_camera_frame,
+    virtual_stream_is_stalled,
 )
 
 
@@ -76,3 +77,13 @@ def test_real_image_with_green_content_is_not_a_placeholder():
     frame[:, :, 1] = np.arange(160, dtype=np.uint8)
 
     assert not is_virtual_camera_placeholder(frame)
+
+
+def test_repeated_virtual_camera_slate_is_treated_as_unavailable():
+    slate = np.zeros((18, 32), dtype=np.uint8)
+    slate[4:8, 10:22] = 80
+
+    assert virtual_stream_is_stalled((slate, slate.copy(), slate.copy()))
+    changed = slate.copy()
+    changed[0, 0] = 1
+    assert not virtual_stream_is_stalled((slate, slate.copy(), changed))

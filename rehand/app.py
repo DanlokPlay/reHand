@@ -14,6 +14,10 @@ from .camera import (
     CameraDevice,
     CameraService,
     enumerate_camera_devices,
+    load_saved_camera_profile,
+    ordered_camera_devices,
+    resolution_options,
+    resolution_order_for_device,
 )
 from .config import HAND_TUNING, TARGET_HEIGHT, TARGET_WIDTH, WINDOW_NAME
 from .gaze import core as gaze_core
@@ -190,7 +194,12 @@ def _start_model_loader():
     return result, done
 
 
-def _camera_service_for(device: CameraDevice | None) -> CameraService:
+def _camera_service_for(
+    device: CameraDevice | None,
+    resolutions: tuple[tuple[int, int], ...] | None = None,
+    strict_resolution: bool = False,
+    use_saved_profile: bool = True,
+) -> CameraService:
     if device is None:
         return CameraService()
     return CameraService(
@@ -200,13 +209,25 @@ def _camera_service_for(device: CameraDevice | None) -> CameraService:
         preferred_backend=device.backend,
         device_sources=device.available_sources,
         is_virtual=device.is_virtual,
+        candidate_modes=resolutions or resolution_order_for_device(device, None),
+        strict_resolution=strict_resolution,
+        use_saved_profile=use_saved_profile,
     )
+
+
+def _set_picker_device(device_id: str) -> None:
+    device = next((item for item in camera_devices if item.id == device_id), None)
+    dashboard_state.camera_picker_device_id = device.id if device is not None else ""
+    dashboard_state.camera_resolutions = resolution_options(device)
+    dashboard_state.camera_message = ""
 
 
 def _wait_for_startup(
     existing_models=None,
     preferred_device: CameraDevice | None = None,
+    preferred_resolution: tuple[int, int] | None = None,
     fallback_device: CameraDevice | None = None,
+    fallback_resolution: tuple[int, int] | None = None,
 ):
     global camera_service, startup_action, camera_devices, selected_camera_id
     if existing_models is None:
@@ -217,21 +238,63 @@ def _wait_for_startup(
         models_done.set()
     if not camera_devices:
         camera_devices = enumerate_camera_devices()
-    target_device = preferred_device
-    if target_device is None and selected_camera_id:
-        target_device = next(
-            (device for device in camera_devices if device.id == selected_camera_id),
-            None,
+
+    def build_attempts():
+        profile = load_saved_camera_profile()
+        if preferred_device is not None:
+            attempts = [
+                (
+                    preferred_device,
+                    (preferred_resolution,) if preferred_resolution else resolution_order_for_device(preferred_device, profile),
+                    preferred_resolution is not None,
+                    preferred_resolution is None,
+                )
+            ]
+            if fallback_device is not None:
+                fallback_modes = (
+                    (fallback_resolution,)
+                    if fallback_resolution
+                    else resolution_order_for_device(fallback_device, profile)
+                )
+                fallback_attempt = (
+                    fallback_device,
+                    fallback_modes,
+                    fallback_resolution is not None,
+                    fallback_resolution is None,
+                )
+                if fallback_attempt not in attempts:
+                    attempts.append(fallback_attempt)
+            return attempts
+
+        ordered = ordered_camera_devices(camera_devices, profile, selected_camera_id)
+        if not ordered:
+            return [(None, None, False, True)]
+        return [
+            (device, resolution_order_for_device(device, profile), False, True)
+            for device in ordered
+        ]
+
+    attempts = build_attempts()
+    attempt_index = 0
+
+    def start_attempt(index: int):
+        device, modes, strict, use_profile = attempts[index]
+        service = _camera_service_for(
+            device,
+            resolutions=modes,
+            strict_resolution=strict,
+            use_saved_profile=use_profile,
         )
-    if target_device is None and camera_devices:
-        target_device = camera_devices[0]
-    camera_service = _camera_service_for(target_device)
-    camera_loader = AsyncCameraLoader(camera_service)
-    camera_loader.start()
+        loader = AsyncCameraLoader(service)
+        loader.start()
+        return device, service, loader
+
+    target_device, camera_service, camera_loader = start_attempt(attempt_index)
     cv2.setMouseCallback(WINDOW_NAME, _loading_mouse)
 
     while True:
         camera_status = camera_loader.snapshot()
+        camera_error = camera_status.error
         if model_result["error"]:
             camera_status = CameraStatus(
                 stage=StartupStage.ERROR,
@@ -242,21 +305,19 @@ def _wait_for_startup(
         key = cv2.waitKey(16) & 0xFF
         if key == 27 or window.is_closed() or startup_action == "EXIT":
             return None
-        if camera_loader.done.is_set() and camera_status.error:
-            if fallback_device is not None:
+        if camera_loader.done.is_set() and camera_error:
+            if attempt_index + 1 < len(attempts):
                 camera_service.close()
-                target_device = fallback_device
-                fallback_device = None
-                camera_service = _camera_service_for(target_device)
-                camera_loader = AsyncCameraLoader(camera_service)
-                camera_loader.start()
+                attempt_index += 1
+                target_device, camera_service, camera_loader = start_attempt(attempt_index)
                 continue
             if startup_action == "RETRY":
                 startup_action = None
                 camera_service.close()
-                camera_service = _camera_service_for(target_device)
-                camera_loader = AsyncCameraLoader(camera_service)
-                camera_loader.start()
+                camera_devices = enumerate_camera_devices()
+                attempts = build_attempts()
+                attempt_index = 0
+                target_device, camera_service, camera_loader = start_attempt(attempt_index)
             continue
         if model_result["error"]:
             if startup_action == "RETRY":
@@ -382,9 +443,12 @@ def on_mouse(event, x, y, _flags, param) -> None:
                 handle_control_button_press("SPEED-")
             elif action == "CAMERA_PICKER":
                 dashboard_state.camera_panel_open = True
+                _set_picker_device(selected_camera_id)
             elif action == "CAMERA_PICKER_CLOSE":
                 dashboard_state.camera_panel_open = False
-            elif action and action.startswith("CAMERA_SELECT:"):
+            elif action and action.startswith("CAMERA_DEVICE:"):
+                _set_picker_device(action.split(":", 1)[1])
+            elif action and action.startswith("CAMERA_RESOLUTION:"):
                 startup_action = action
         return
 
@@ -443,6 +507,7 @@ def run() -> int:
         controller=hand_controller,
         work_zone=HAND_POINTS_DEFAULT,
     )
+    _set_picker_device(selected_camera_id)
     calibrator = AdvancedEyeCalibrator(TARGET_WIDTH, TARGET_HEIGHT)
     head_tracker = HeadPoseTracker(smooth_factor=0.5)
     hybrid_tracker = HybridGazeTracker(TARGET_WIDTH, TARGET_HEIGHT)
@@ -469,10 +534,17 @@ def run() -> int:
         while program_running:
             if window.is_closed():
                 break
-            if startup_action and startup_action.startswith("CAMERA_SELECT:"):
-                requested_id = startup_action.split(":", 1)[1]
+            if startup_action and startup_action.startswith("CAMERA_RESOLUTION:"):
+                resolution_text = startup_action.split(":", 1)[1]
                 startup_action = None
                 dashboard_state.camera_panel_open = False
+                try:
+                    requested_width, requested_height = (
+                        int(value) for value in resolution_text.lower().split("x", 1)
+                    )
+                except (TypeError, ValueError):
+                    requested_width = requested_height = 0
+                requested_id = dashboard_state.camera_picker_device_id
                 requested_device = next(
                     (device for device in camera_devices if device.id == requested_id),
                     None,
@@ -481,19 +553,45 @@ def run() -> int:
                     (device for device in camera_devices if device.id == selected_camera_id),
                     None,
                 )
-                if requested_device is not None and requested_id != selected_camera_id:
+                previous_resolution = (camera_service.status.width, camera_service.status.height)
+                requested_resolution = (requested_width, requested_height)
+                same_mode = (
+                    requested_id == selected_camera_id
+                    and requested_resolution == previous_resolution
+                )
+                if requested_device is not None and requested_width > 0 and requested_height > 0 and not same_mode:
+                    was_enabled = hand_controller.state.enabled
                     mouse_controller.release_all()
                     hand_controller.state.enabled = False
+                    dashboard_state.camera_switching = True
+                    dashboard_state.camera_message = ""
                     camera_service.close()
                     existing_models = (hands, draw_utils, face_mesh, pose, mp_pose)
                     models = _wait_for_startup(
                         existing_models,
                         preferred_device=requested_device,
+                        preferred_resolution=requested_resolution,
                         fallback_device=previous_device,
+                        fallback_resolution=previous_resolution,
                     )
                     if models is None:
                         break
                     hands, draw_utils, face_mesh, pose, mp_pose = models
+                    applied = (
+                        selected_camera_id == requested_id
+                        and camera_service.status.width == requested_width
+                        and camera_service.status.height == requested_height
+                    )
+                    dashboard_state.camera_switching = False
+                    dashboard_state.camera_panel_open = True
+                    dashboard_state.camera_message = (
+                        "Режим подключён"
+                        if applied
+                        else "Режим недоступен — восстановлена прежняя камера"
+                    )
+                    dashboard_state.camera_picker_device_id = requested_id
+                    dashboard_state.camera_resolutions = resolution_options(requested_device)
+                    hand_controller.state.enabled = was_enabled
                     hand_pipeline.reset(mouse_controller.position())
                     last_camera_sequence = 0
                     camera_failures = 0
@@ -513,6 +611,7 @@ def run() -> int:
                 camera_failures += 1
                 if camera_failures < 4:
                     continue
+                was_enabled = hand_controller.state.enabled
                 mouse_controller.release_all()
                 hand_controller.state.enabled = False
                 camera_service.close()
@@ -525,7 +624,9 @@ def run() -> int:
                 camera_failures = 0
                 fps_meter.reset(time.monotonic())
                 hand_pipeline.reset(mouse_controller.position())
+                hand_controller.state.enabled = was_enabled
                 last_camera_sequence = 0
+                _set_picker_device(selected_camera_id)
                 continue
             camera_failures = 0
             frame_started_at = time.monotonic()

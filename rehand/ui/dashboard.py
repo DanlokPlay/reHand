@@ -354,13 +354,13 @@ class DashboardRenderer:
         overlay = image.copy()
         cv2.rectangle(overlay, (stage_left, stage_top), (stage_right, stage_bottom), THEME.background, -1)
         cv2.addWeighted(overlay, 0.64, image, 0.36, 0, image)
-        width = 620
+        width = 820
         left = max(24, (stage_right - width) // 2)
-        top = 104
-        bottom = min(stage_bottom - 28, top + 492)
+        top = 88
+        bottom = min(stage_bottom - 24, top + 550)
         translucent_panel(image, (left, top, left + width, bottom), THEME.panel, 0.98, 22, THEME.border)
-        self.text.draw(image, "Выбор камеры", (left + 28, top + 24), 22, THEME.text, True)
-        self.text.draw(image, "Фактические параметры проверяются после подключения", (left + 28, top + 57), 11, THEME.muted)
+        self.text.draw(image, "Камера и разрешение", (left + 28, top + 22), 22, THEME.text, True)
+        self.text.draw(image, "Стандартный режим: 1280×720 · 30 FPS", (left + 28, top + 55), 11, THEME.muted)
         close_rect = (left + width - 54, top + 20, left + width - 20, top + 54)
         rounded_rectangle(image, close_rect, THEME.surface_hover, 9)
         self.text.draw(image, "×", (close_rect[0] + 10, close_rect[1] + 2), 20, THEME.text, True)
@@ -371,19 +371,68 @@ class DashboardRenderer:
             self.text.draw(image, "Камеры не найдены", (left + 28, top + 112), 16, THEME.warning, True)
             self.text.draw(image, "Подключите USB-камеру или телефон и повторите запуск", (left + 28, top + 145), 11, THEME.muted)
             return
-        row_top = top + 88
+        divider_x = left + 370
+        cv2.line(image, (divider_x, top + 88), (divider_x, bottom - 28), THEME.border, 1)
+        self.text.draw(image, "КАМЕРЫ", (left + 28, top + 91), 10, THEME.subtle, True)
+        self.text.draw(image, "РАЗРЕШЕНИЕ", (divider_x + 28, top + 91), 10, THEME.subtle, True)
+
+        row_top = top + 116
         for index, device in enumerate(devices):
-            item_top = row_top + index * 70
-            selected = device.id == state.selected_camera_id
-            rect = (left + 24, item_top, left + width - 24, item_top + 58)
-            rounded_rectangle(image, rect, THEME.surface_hover if selected else THEME.surface, 14)
+            item_top = row_top + index * 61
+            active = device.id == state.selected_camera_id
+            selected = device.id == state.camera_picker_device_id
+            rect = (left + 24, item_top, divider_x - 24, item_top + 50)
+            rounded_rectangle(image, rect, THEME.surface_hover if selected else THEME.surface, 12)
             if selected:
                 rounded_rectangle(image, rect, THEME.accent, 14, 2)
-            cv2.circle(image, (rect[0] + 22, item_top + 29), 6, THEME.success if selected else THEME.muted, -1, cv2.LINE_AA)
-            self.text.draw(image, device.name[:44], (rect[0] + 40, item_top + 10), 13, THEME.text, True)
-            detail = "Подключена" if selected else "Нажмите, чтобы проверить и подключить"
-            self.text.draw(image, detail, (rect[0] + 40, item_top + 33), 9, THEME.accent_blue if selected else THEME.muted)
-            self.hit_regions[f"CAMERA_SELECT:{device.id}"] = rect
+            cv2.circle(image, (rect[0] + 20, item_top + 25), 5, THEME.success if active else THEME.muted, -1, cv2.LINE_AA)
+            self.text.draw(image, device.name[:34], (rect[0] + 36, item_top + 7), 12, THEME.text, True)
+            detail = "Подключена" if active else "Выбрать разрешение"
+            self.text.draw(image, detail, (rect[0] + 36, item_top + 29), 9, THEME.accent_blue if active else THEME.muted)
+            if not state.camera_switching:
+                self.hit_regions[f"CAMERA_DEVICE:{device.id}"] = rect
+
+        options = tuple(state.camera_resolutions)[:10]
+        option_left = divider_x + 28
+        option_top = top + 116
+        option_width = 178
+        for index, camera_format in enumerate(options):
+            col, row = index % 2, index // 2
+            item_left = option_left + col * 196
+            item_top = option_top + row * 61
+            active = (
+                state.camera_picker_device_id == state.selected_camera_id
+                and camera_format.width == state.camera.width
+                and camera_format.height == state.camera.height
+            )
+            rect = (item_left, item_top, item_left + option_width, item_top + 50)
+            rounded_rectangle(image, rect, THEME.surface_hover if active else THEME.surface, 12)
+            if active:
+                rounded_rectangle(image, rect, THEME.success, 12, 2)
+            self.text.draw(
+                image,
+                f"{camera_format.width}×{camera_format.height}",
+                (item_left + 14, item_top + 9),
+                12,
+                THEME.text,
+                True,
+            )
+            self.text.draw(
+                image,
+                "Текущий режим" if active else "Проверить и включить",
+                (item_left + 14, item_top + 30),
+                8,
+                THEME.success if active else THEME.muted,
+            )
+            if not state.camera_switching:
+                self.hit_regions[
+                    f"CAMERA_RESOLUTION:{camera_format.width}x{camera_format.height}"
+                ] = rect
+
+        if state.camera_switching:
+            self.text.draw(image, "Проверяем выбранный режим…", (divider_x + 28, bottom - 42), 11, THEME.accent, True)
+        elif state.camera_message:
+            self.text.draw(image, state.camera_message[:58], (divider_x + 28, bottom - 42), 10, THEME.warning)
 
     def hit_test(self, x: int, y: int) -> str | None:
         for action, (left, top, right, bottom) in self.hit_regions.items():
