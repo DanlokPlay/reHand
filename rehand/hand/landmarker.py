@@ -80,7 +80,9 @@ class AsyncHandLandmarker:
             self._last_submit_ms = task_timestamp_ms
             self._pending[task_timestamp_ms] = float(source_timestamp)
             self._pending_order.append(task_timestamp_ms)
-            while len(self._pending_order) > 180:
+            # LIVE_STREAM may drop frames while the task is busy. Keeping a
+            # short timestamp queue prevents dropped submissions accumulating.
+            while len(self._pending_order) > 12:
                 old = self._pending_order.popleft()
                 self._pending.pop(old, None)
         self._landmarker.detect_async(image, task_timestamp_ms)

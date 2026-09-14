@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 
 from ..config import TRACKING_TUNING, TrackingTuning
 from .optical_flow import FlowEstimate
@@ -19,6 +20,8 @@ class PalmObservation:
     palm_safe: bool = True
     fingertips_safe: bool = True
     reanchor_required: bool = False
+    half_width: float = 0.0
+    half_height: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,33 @@ class FusionUpdate:
     reliable: bool
     hold_required: bool = False
     correction_palms: float = 0.0
+
+
+def transform_landmarks(
+    hand_landmarks,
+    source_x: float,
+    source_y: float,
+    source_scale: float,
+    target_x: float,
+    target_y: float,
+    target_scale: float,
+):
+    """Translate and uniformly scale all 21 landmarks with their palm anchor."""
+    if hand_landmarks is None:
+        return None
+    ratio = target_scale / max(1e-6, source_scale)
+    try:
+        points = [
+            SimpleNamespace(
+                x=target_x + (float(point.x) - source_x) * ratio,
+                y=target_y + (float(point.y) - source_y) * ratio,
+                z=float(getattr(point, "z", 0.0)) * ratio,
+            )
+            for point in hand_landmarks.landmark
+        ]
+    except (AttributeError, TypeError, ValueError):
+        return hand_landmarks
+    return SimpleNamespace(landmark=points)
 
 
 class TimestampedTransformHistory:
@@ -71,12 +101,24 @@ class TimestampedTransformHistory:
             reached = transform.end_timestamp
         if reached + 1e-6 < target_timestamp:
             return None
+        ratio = scale / max(1e-6, observation.scale)
         return replace(
             observation,
             timestamp=target_timestamp,
             x=x,
             y=y,
             scale=scale,
+            landmarks=transform_landmarks(
+                observation.landmarks,
+                observation.x,
+                observation.y,
+                observation.scale,
+                x,
+                y,
+                scale,
+            ),
+            half_width=observation.half_width * ratio,
+            half_height=observation.half_height * ratio,
         )
 
 
@@ -131,12 +173,27 @@ class TrackingFusion:
             else max(0.0, min(0.1, estimate.timestamp - start))
         )
         correction_x, correction_y = self._apply_correction(dt)
+        previous = self.current
+        target_x = previous.x + estimate.dx + correction_x
+        target_y = previous.y + estimate.dy + correction_y
+        target_scale = previous.scale * estimate.scale_ratio
         self.current = replace(
-            self.current,
+            previous,
             timestamp=estimate.timestamp,
-            x=self.current.x + estimate.dx + correction_x,
-            y=self.current.y + estimate.dy + correction_y,
-            scale=self.current.scale * estimate.scale_ratio,
+            x=target_x,
+            y=target_y,
+            scale=target_scale,
+            landmarks=transform_landmarks(
+                previous.landmarks,
+                previous.x,
+                previous.y,
+                previous.scale,
+                target_x,
+                target_y,
+                target_scale,
+            ),
+            half_width=previous.half_width * estimate.scale_ratio,
+            half_height=previous.half_height * estimate.scale_ratio,
         )
         return FusionUpdate(self.current, True)
 
@@ -184,12 +241,24 @@ class TrackingFusion:
         self._correction_x += correction_x
         self._correction_y += correction_y
         self._correction_remaining = self.tuning.fusion_correction_seconds
+        aligned_landmarks = transform_landmarks(
+            propagated.landmarks,
+            propagated.x,
+            propagated.y,
+            propagated.scale,
+            self.current.x,
+            self.current.y,
+            self.current.scale,
+        )
+        dimension_ratio = self.current.scale / max(1e-6, propagated.scale)
         self.current = replace(
             self.current,
-            landmarks=observation.landmarks,
+            landmarks=aligned_landmarks,
             confidence=observation.confidence,
             palm_safe=observation.palm_safe,
             fingertips_safe=observation.fingertips_safe,
+            half_width=propagated.half_width * dimension_ratio,
+            half_height=propagated.half_height * dimension_ratio,
         )
         return FusionUpdate(
             self.current,

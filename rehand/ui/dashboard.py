@@ -40,8 +40,6 @@ class DashboardRenderer:
         self.toast_animation = AnimatedValue()
         self._last_gesture = ""
         self._gesture_changed_at = 0.0
-        self._visual_points: list[tuple[float, float]] = []
-        self._last_visual_at = 0.0
         self.hit_regions: dict[str, tuple[int, int, int, int]] = {}
         self._source_size = (width, height)
         self._base_canvas = np.full(
@@ -180,18 +178,9 @@ class DashboardRenderer:
         return max(0.0, min(1.0, normalized_x)), max(0.0, min(1.0, normalized_y))
 
     def _draw_hand(self, image, landmarks, now: float) -> None:
-        target_points = [self._landmark_to_screen(point) for point in landmarks.landmark]
-        dt = 0.0 if self._last_visual_at == 0.0 else max(0.0, min(0.1, now - self._last_visual_at))
-        self._last_visual_at = now
-        if len(self._visual_points) != len(target_points):
-            self._visual_points = [(float(x), float(y)) for x, y in target_points]
-        else:
-            blend = 1.0 - math.exp(-22.0 * dt)
-            self._visual_points = [
-                (old_x + (new_x - old_x) * blend, old_y + (new_y - old_y) * blend)
-                for (old_x, old_y), (new_x, new_y) in zip(self._visual_points, target_points)
-            ]
-        points = [(int(round(x)), int(round(y))) for x, y in self._visual_points]
+        # The pipeline already supplies a pose fused to the current camera
+        # frame. A second interpolation here only makes the skeleton trail.
+        points = [self._landmark_to_screen(point) for point in landmarks.landmark]
         pulse = 0.55 + 0.45 * math.sin(now * 4.0)
         line_color = tuple(int(base * (0.78 + pulse * 0.22)) for base in THEME.accent)
         for start, end in HAND_CONNECTIONS:
@@ -317,11 +306,11 @@ class DashboardRenderer:
         self.text.draw(image, "ДИАГНОСТИКА", (x, 196), 10, THEME.subtle, True)
         values = (
             ("КАМЕРА", f"{state.camera_fps:.0f}" if state.camera_fps > 0 else "—"),
+            ("ИСТОЧНИК", f"{state.source_fps:.0f}" if state.source_fps > 0 else "—"),
             ("КУРСОР", f"{state.cursor_fps:.0f}" if state.cursor_fps > 0 else "—"),
             ("СКЕЛЕТ", f"{state.landmark_fps:.0f}" if state.landmark_fps > 0 else "—"),
             ("КАДР", f"{state.frame_age_ms:.0f} мс"),
             ("ЗАДЕРЖКА", f"{state.latency_ms:.0f} мс"),
-            ("ЭКРАН", f"{state.screen_width}×{state.screen_height}" if state.screen_width else "—"),
         )
         for index, (label, value) in enumerate(values):
             col, row = index % 2, index // 2

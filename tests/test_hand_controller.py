@@ -66,17 +66,14 @@ def _pinch_cycle(controller, start):
     return commands
 
 
-def test_pinch_presses_after_confirmation_and_releases_after_opening():
+def test_short_pinch_emits_click_without_mouse_down():
     controller = HandController()
     commands = _pinch_cycle(controller, 1.0)
-    assert [command.type for command in commands] == [
-        CommandType.LEFT_DOWN,
-        CommandType.LEFT_UP,
-    ]
+    assert [command.type for command in commands] == [CommandType.CLICK]
     assert not controller.state.mouse_pressed
 
 
-def test_deep_pinch_starts_drag_immediately():
+def test_deep_pinch_does_not_start_drag_before_hold_time():
     controller = HandController()
 
     commands = controller.update(
@@ -84,11 +81,11 @@ def test_deep_pinch_starts_drag_immediately():
         now=1.0,
     )
 
-    assert [command.type for command in commands] == [CommandType.LEFT_DOWN]
-    assert controller.state.mouse_pressed
+    assert commands == []
+    assert not controller.state.mouse_pressed
 
 
-def test_hold_allows_explicit_release_but_not_new_action():
+def test_tracking_hold_does_not_create_or_release_actions_early():
     controller = HandController()
     controller.state.mouse_pressed = True
     controller.pinch_dragging = True
@@ -105,19 +102,14 @@ def test_hold_allows_explicit_release_but_not_new_action():
         allow_new_actions=False,
     )
 
-    assert [command.type for command in commands] == [CommandType.LEFT_UP]
+    assert commands == []
     assert blocked == []
 
 
-def test_two_short_pinches_emit_two_normal_mouse_cycles():
+def test_two_short_pinches_emit_two_clicks():
     controller = HandController()
     commands = _pinch_cycle(controller, 1.0) + _pinch_cycle(controller, 1.5)
-    assert [command.type for command in commands] == [
-        CommandType.LEFT_DOWN,
-        CommandType.LEFT_UP,
-        CommandType.LEFT_DOWN,
-        CommandType.LEFT_UP,
-    ]
+    assert [command.type for command in commands] == [CommandType.CLICK, CommandType.CLICK]
 
 
 def _scroll_amount(step):

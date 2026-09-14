@@ -51,7 +51,9 @@ def choose_best_resolution(
 def _quality_key(candidate: CameraCandidate) -> tuple[float, ...]:
     at_least_720p = candidate.width >= 1280 and candidate.height >= 720
     fps_score = min(60.0, max(0.0, candidate.measured_fps))
-    resolution_score = min(1920 * 1080, candidate.pixels)
+    # 720p is sufficient for the hand model. Once it is available, prefer
+    # lower processing latency over pixels produced by virtual upscaling.
+    control_resolution_score = -abs(candidate.pixels - 1280 * 720)
     useful_fps_ratio = min(
         1.0,
         candidate.measured_fps / max(1.0, float(candidate.requested_fps)),
@@ -61,8 +63,8 @@ def _quality_key(candidate: CameraCandidate) -> tuple[float, ...]:
         max(0.0, min(1.0, candidate.read_success_ratio)),
         1.0 if at_least_720p else 0.0,
         fps_score,
-        float(resolution_score),
         useful_fps_ratio,
+        float(control_resolution_score),
         -max(0.0, candidate.frame_age_p95_ms),
         -float(max(0, candidate.pixels - 1920 * 1080)),
     )

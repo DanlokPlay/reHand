@@ -569,6 +569,7 @@ def run() -> int:
                 dashboard_state.scroll_speed = scroll_speed
                 dashboard_state.processing_fps = pipeline_output.metrics.cursor_fps
                 dashboard_state.camera_fps = pipeline_output.metrics.camera_fps
+                dashboard_state.source_fps = pipeline_output.metrics.source_fps
                 dashboard_state.cursor_fps = pipeline_output.metrics.cursor_fps
                 dashboard_state.landmark_fps = pipeline_output.metrics.landmark_fps
                 dashboard_state.frame_age_ms = pipeline_output.metrics.frame_age_ms

@@ -1,4 +1,6 @@
-from rehand.performance import FrameRateMeter
+import numpy as np
+
+from rehand.performance import FrameRateMeter, UniqueFrameRateMeter
 
 
 def test_frame_rate_meter_hides_startup_spike_until_sample_is_ready():
@@ -31,3 +33,13 @@ def test_default_meter_requires_half_second_and_ten_intervals():
     for index in range(10):
         assert meter.tick(index * 0.05) == 0.0
     assert meter.tick(0.50) > 0.0
+
+
+def test_unique_frame_meter_does_not_count_duplicated_virtual_frames():
+    meter = UniqueFrameRateMeter()
+    value = 0.0
+    for index in range(121):
+        frame = np.full((36, 64, 3), index // 2, dtype=np.uint8)
+        value = meter.tick(frame, index / 60.0)
+
+    assert 29.0 <= value <= 31.0

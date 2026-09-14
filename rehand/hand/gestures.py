@@ -4,6 +4,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass
+from enum import Enum
 from typing import Optional
 
 from ..config import HAND_TUNING, HandTuning
@@ -19,6 +20,12 @@ class GestureObservation:
     middle_pinch: bool = False
     scroll_direction: Optional[str] = None
     v_sign: bool = False
+
+
+class PinchAvailability(str, Enum):
+    FULL = "FULL"
+    PARTIAL = "PARTIAL"
+    UNAVAILABLE = "UNAVAILABLE"
 
 
 class _TemporalSignal:
@@ -164,8 +171,38 @@ def tracking_point(hand_landmarks) -> tuple[float, float]:
     )
 
 
+def pinch_availability(
+    hand_landmarks,
+    full_margin: float = HAND_TUNING.physical_edge_margin,
+    partial_tolerance: float = HAND_TUNING.gesture_partial_tolerance,
+) -> PinchAvailability:
+    """Classify thumb/index visibility without involving unrelated fingertips."""
+    try:
+        landmarks = hand_landmarks.landmark
+        chain = tuple(landmarks[index] for index in (3, 4, 7, 8))
+        inside_full = all(
+            full_margin <= float(point.x) <= 1.0 - full_margin
+            and full_margin <= float(point.y) <= 1.0 - full_margin
+            for point in chain
+        )
+        if inside_full:
+            return PinchAvailability.FULL
+        inside_partial = all(
+            -partial_tolerance <= float(point.x) <= 1.0 + partial_tolerance
+            and -partial_tolerance <= float(point.y) <= 1.0 + partial_tolerance
+            for point in chain
+        )
+        return (
+            PinchAvailability.PARTIAL
+            if inside_partial
+            else PinchAvailability.UNAVAILABLE
+        )
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return PinchAvailability.UNAVAILABLE
+
+
 def pinch_landmarks_visible(hand_landmarks, tolerance: float = 0.05) -> bool:
-    """Only the thumb and index chain decides whether a pinch can be trusted."""
+    """Compatibility wrapper for callers that only need a boolean."""
     try:
         landmarks = hand_landmarks.landmark
         return all(

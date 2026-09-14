@@ -71,6 +71,7 @@ class DashboardState:
     processing_fps: float = 0.0
     latency_ms: float = 0.0
     camera_fps: float = 0.0
+    source_fps: float = 0.0
     cursor_fps: float = 0.0
     landmark_fps: float = 0.0
     frame_age_ms: float = 0.0

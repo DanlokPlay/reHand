@@ -10,9 +10,12 @@ TARGET_HEIGHT = 720
 CAMERA_INDEX = 0
 CAMERA_PROFILE_PATH = Path("camera_profile.json")
 CAMERA_CANDIDATE_MODES = (
-    (3840, 2160),
-    (2560, 1440),
+    # For hand control, a real 60 FPS feed is more useful than an upscaled
+    # high-resolution virtual-camera mode. Probe the low-latency modes first.
+    (1280, 720),
     (1920, 1080),
+    (2560, 1440),
+    (3840, 2160),
     (1600, 1200),
     (1280, 960),
     (1280, 720),
@@ -23,7 +26,7 @@ CAMERA_CANDIDATE_MODES = (
     (640, 360),
     (320, 240),
 )
-CAMERA_TARGET_FPS = 30
+CAMERA_TARGET_FPS = 60
 CAMERA_MINIMUM_FPS = 24.0
 
 
@@ -51,6 +54,9 @@ class HandTuning:
     hand_memory_seconds: float = 0.45
     zone_hysteresis: float = 0.04
     physical_edge_margin: float = 0.03
+    gesture_safe_margin_x: float = 0.12
+    gesture_safe_margin_y: float = 0.15
+    gesture_partial_tolerance: float = 0.12
     edge_recovery_seconds: float = 0.12
     motion_history_seconds: float = 0.18
     motion_history_size: int = 7
@@ -91,6 +97,8 @@ class CursorTuning:
     motion_scale_slow_seconds: float = 0.06
     motion_scale_restore_seconds: float = 0.14
     absolute_margin_minimum: float = 0.05
+    absolute_margin_minimum_x: float = 0.12
+    absolute_margin_minimum_y: float = 0.15
     absolute_margin_maximum: float = 0.24
     absolute_margin_safety: float = 0.04
     absolute_margin_smoothing_seconds: float = 0.35
@@ -101,8 +109,8 @@ class CursorTuning:
 
 @dataclass(frozen=True)
 class TrackingTuning:
-    tracked_landmark_age: float = 0.120
-    predicted_landmark_age: float = 0.220
+    tracked_landmark_age: float = 0.055
+    predicted_landmark_age: float = 0.120
     lost_after: float = 0.250
     acquisition_detections: int = 2
     acquisition_max_gap: float = 0.180

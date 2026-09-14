@@ -23,11 +23,11 @@ def test_stable_720p60_beats_4k30_for_control():
     assert choose_best_camera_candidate([high_resolution, fast]) == fast
 
 
-def test_1080p60_beats_720p60_when_equally_stable():
+def test_720p60_beats_1080p60_when_equally_stable_for_lower_latency():
     low = candidate(1280, 720, 60, 59.0)
     high = candidate(1920, 1080, 60, 59.0)
 
-    assert choose_best_camera_candidate([low, high]) == high
+    assert choose_best_camera_candidate([low, high]) == low
 
 
 def test_unstable_high_mode_loses_to_stable_profile():

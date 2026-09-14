@@ -190,7 +190,6 @@ class PalmPoseEstimator:
         # itself.
         center_x = (landmarks[0].x + landmarks[9].x) / 2.0
         center_y = (landmarks[0].y + landmarks[9].y) / 2.0
-        stable_x, stable_y = self.center_history.update(center_x, center_y, now)
         candidates = [
             self._pixel_distance(landmarks[first], landmarks[second], frame_width, frame_height)
             for first, second in self.SCALE_PAIRS
@@ -210,8 +209,10 @@ class PalmPoseEstimator:
                 alpha = 1.0 - math.exp(-dt / max(0.001, self.scale_smoothing_seconds))
                 self.smoothed_scale += (raw_scale - self.smoothed_scale) * alpha
         self.last_at = now
-        stable_pixel_x = stable_x * frame_width
-        stable_pixel_y = stable_y * frame_height
+        # Do not median-filter the anchor here: that costs one or two complete
+        # landmark results. The final cursor smoother handles visible jitter.
+        stable_pixel_x = center_x * frame_width
+        stable_pixel_y = center_y * frame_height
         raw_pixel_x = center_x * frame_width
         raw_pixel_y = center_y * frame_height
         half_width = max(
@@ -278,12 +279,12 @@ class AbsolutePalmMapper:
         center_y = clamp(pose.y / height, 0.0, 1.0)
         target_margin_x = clamp(
             pose.half_width / width + self.tuning.absolute_margin_safety,
-            self.tuning.absolute_margin_minimum,
+            self.tuning.absolute_margin_minimum_x,
             self.tuning.absolute_margin_maximum,
         )
         target_margin_y = clamp(
             pose.half_height / height + self.tuning.absolute_margin_safety,
-            self.tuning.absolute_margin_minimum,
+            self.tuning.absolute_margin_minimum_y,
             self.tuning.absolute_margin_maximum,
         )
         dt = (

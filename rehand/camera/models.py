@@ -104,11 +104,12 @@ class CameraCandidate:
     @property
     def stable(self) -> bool:
         advertised = max(1.0, float(self.requested_fps))
+        required_fps = 55.0 if advertised >= 55.0 else advertised * 0.80
         age_limit = self.frame_interval_ms * 2.0
         return (
             self.width >= 640
             and self.height >= 480
             and self.read_success_ratio >= 0.97
-            and self.measured_fps >= advertised * 0.70
+            and self.measured_fps >= required_fps
             and self.frame_age_p95_ms <= age_limit
         )

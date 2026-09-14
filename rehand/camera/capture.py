@@ -376,7 +376,7 @@ class CameraService:
                     )
                 )
             for fourcc in camera_fourcc_order(self.is_virtual):
-                for requested_fps in (60, CAMERA_TARGET_FPS):
+                for requested_fps in dict.fromkeys((CAMERA_TARGET_FPS, 30)):
                     for width, height in self.candidate_modes:
                         mode = (width, height, requested_fps, fourcc, False)
                         if mode[:4] not in [existing[:4] for existing in modes]:

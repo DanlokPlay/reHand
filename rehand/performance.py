@@ -3,6 +3,9 @@ from __future__ import annotations
 from collections import deque
 from typing import Deque, Optional
 
+import cv2
+import numpy as np
+
 
 class FrameRateMeter:
     """Time-window FPS meter that ignores the unstable startup sample."""
@@ -40,3 +43,35 @@ class FrameRateMeter:
         if elapsed <= 1e-6:
             return 0.0
         return (len(self._timestamps) - 1) / elapsed
+
+
+class UniqueFrameRateMeter:
+    """Measure source FPS without counting byte-identical repeated frames."""
+
+    def __init__(self) -> None:
+        self._meter = FrameRateMeter()
+        self._fingerprint: np.ndarray | None = None
+        self._latest_value = 0.0
+
+    def reset(self, now: Optional[float] = None) -> None:
+        self._meter.reset(now)
+        self._fingerprint = None
+        self._latest_value = 0.0
+
+    @staticmethod
+    def _sample(frame) -> np.ndarray:
+        if frame.ndim == 3:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = frame
+        return cv2.resize(gray, (32, 18), interpolation=cv2.INTER_AREA)
+
+    def tick(self, frame, now: float) -> float:
+        sample = self._sample(frame)
+        if self._fingerprint is not None and np.array_equal(sample, self._fingerprint):
+            return self._latest_value
+        self._fingerprint = sample.copy()
+        measured = self._meter.tick(now)
+        if measured > 0.0:
+            self._latest_value = measured
+        return self._latest_value

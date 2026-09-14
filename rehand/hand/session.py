@@ -22,7 +22,7 @@ class SessionUpdate:
 
     @property
     def cursor_allowed(self) -> bool:
-        return self.state == TrackingState.TRACKED
+        return self.state in (TrackingState.TRACKED, TrackingState.PREDICTED)
 
     @property
     def new_gestures_allowed(self) -> bool:
@@ -119,6 +119,8 @@ class HandSession:
             self.state = TrackingState.HOLD
         elif landmark_age <= self.tuning.tracked_landmark_age:
             self.state = TrackingState.TRACKED
+        elif flow_valid and landmark_age <= self.tuning.predicted_landmark_age:
+            self.state = TrackingState.PREDICTED
         else:
             self.state = TrackingState.HOLD
 
