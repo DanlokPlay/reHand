@@ -24,6 +24,7 @@ from .live_pipeline import LivePipeline
 from .live_service import EventMouse, InputEvent, MemorySettings
 from .live_tasks import DoubleClickRules, TaskState
 from .live_ui import LiveTestDialog
+from . import live_ui as ui_module
 from .recovery import Decision
 from .smoke import make_service,open_hand
 
@@ -208,6 +209,31 @@ def test_memory_settings_never_write_user_file(tmp_path):
     value=Settings(camera_mode='smooth')
     store.save(value)
     assert store.load()==value and not list(tmp_path.iterdir())
+
+
+def test_source_dialog_restarts_local_test_after_configuration(monkeypatch):
+    app=QApplication.instance() or QApplication([])
+    service=make_service(SCREEN)
+    window=LiveTestDialog(service,rules=DoubleClickRules())
+    class Dialog:
+        def __init__(self,*args):pass
+        def exec(self):
+            assert service._configuration_depth == 1
+            assert not service.pipeline.controller.state.enabled
+            return 0
+    monkeypatch.setattr(ui_module,'SettingsDialog',Dialog)
+    try:
+        service.start();wait_for(lambda:service.latest().ready)
+        window.refresh_state()
+        assert service.virtual is not None
+        service.virtual.left_down()
+        window.show_settings()
+        assert service.virtual is None
+        window.refresh_state()
+        assert service.virtual is not None and not service.virtual.left_pressed
+        assert service.pipeline.controller.state.enabled
+    finally:
+        window.close();service.close();assert service.wait_closed(3)
 
 
 @pytest.mark.parametrize('size',[(900,640),(1180,820)])

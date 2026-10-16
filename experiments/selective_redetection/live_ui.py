@@ -122,6 +122,9 @@ class LiveTestDialog(GestureTestDialog):
         finally:
             self.service.end_configuration()
             self.configuring = False
+            # Configuration intentionally pauses input. Start a new local test
+            # after it closes, including when the source is still reconnecting.
+            self.service.end_test()
             self.reset_task()
 
     def refresh_state(self):
