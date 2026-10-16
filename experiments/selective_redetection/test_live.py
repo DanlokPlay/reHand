@@ -219,8 +219,19 @@ def test_live_dialog_modes_reset_drag_and_keep_cursor_visible(tmp_path,size):
         service.start()
         wait_for(lambda:service.latest().ready)
         wait_for(lambda:service.latest().frame is not None)
+        wait_for(lambda:service.latest().tracking == 'TRACKED')
         window.resize(*size);window.show();app.processEvents();window.refresh_state()
         assert service.virtual is not None
+        wait_for(lambda:service.latest().tracking == 'TRACKED')
+        window.refresh_state();app.processEvents()
+        assert window.task_state.task == 'double' and service.mode == 'trial'
+        assert 'большим и средним' in window.instruction.text()
+        output=os.environ.get('REHAND_UI_CAPTURE_DIR')
+        if output and size==(1180,820):
+            Path(output).mkdir(parents=True,exist_ok=True)
+            assert window.grab().save(str(Path(output)/'middle-double.png'))
+        window.mode_selector.setCurrentIndex(0)
+        assert 'два коротких щипка' in window.instruction.text()
         service.virtual.left_down()
         window.mode_selector.setCurrentIndex(1)
         assert service.mode == 'trial' and not service.virtual.left_pressed

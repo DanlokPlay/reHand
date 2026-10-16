@@ -62,7 +62,7 @@ class LiveTestDialog(GestureTestDialog):
         self.mode_selector.addItem('Пробный','trial')
         self.task_selector = QComboBox()
         self.task_selector.addItem('Клик','click')
-        self.task_selector.addItem('Двойной щипок','double')
+        self.task_selector.addItem('Двойной клик','double')
         self.task_selector.addItem('Перенос','drag')
         controls.addWidget(self.mode_selector)
         controls.addWidget(self.task_selector)
@@ -91,6 +91,8 @@ class LiveTestDialog(GestureTestDialog):
         self.input_mouse = None
         self.mode_selector.currentIndexChanged.connect(self.change_mode)
         self.task_selector.currentIndexChanged.connect(self.reset_task)
+        self.task_selector.setCurrentIndex(1)
+        self.mode_selector.setCurrentIndex(1)
         self.refresh_state()
 
     def change_mode(self):
@@ -106,8 +108,9 @@ class LiveTestDialog(GestureTestDialog):
         self.task_state.reset(self.task_selector.currentData())
         self.screen.target = self.task_state.target
         self._hits = 0
-        self.instruction.setText({'click':'Наведитесь на квадрат и сделайте короткий щипок.',
-            'double':'Сделайте два коротких щипка над квадратом.',
+        self.instruction.setText({'click':'Наведитесь на квадрат. Короткий щипок большим и указательным — клик.',
+            'double':('Один щипок большим и средним, затем разожмите. Указательный держите свободно.'
+                      if self.service.mode == 'trial' else 'Сделайте два коротких щипка большим и указательным над квадратом.'),
             'drag':'Удерживайте щипок над синим объектом, перенесите в жёлтую область и разожмите.'}[self.task_state.task])
         self.screen.update()
 
@@ -146,8 +149,10 @@ class LiveTestDialog(GestureTestDialog):
                            (f'   ·   {self.task_state.message}' if self.task_state.message else ''))
         reason = state.error or state.input_error or ('Рука не видна' if state.tracking == 'LOST' else '')
         if self.service.mode == 'trial' and self.service.pipeline and not reason:
-            quality = self.service.pipeline.quality
-            if quality.palm_valid and not quality.fingers_valid:
-                reason = 'Уточняем положение пальцев'
+            middle = self.service.pipeline.middle.output
+            if middle.locked:
+                reason = 'Разожмите большой и средний' if middle.stage != 'ARMING' else 'Щипок средним'
+            elif middle.stage == 'BLOCKED' and self.task_state.task == 'double' and state.tracking == 'TRACKED':
+                reason = 'Перед щипком разведите большой, указательный и средний'
         self.reason.setText(reason)
         self.screen.update()

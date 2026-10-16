@@ -12,6 +12,8 @@ from rehand.settings import Settings
 from rehand.state import CameraStatus
 from .live_model import LiveLandmarker
 from .live_service import LiveService, MemorySettings
+from .middle_pipeline import MiddlePipeline
+from rehand.hand.cursor import AbsolutePalmMapper, ScreenRect
 from .recovery import Decision
 
 
@@ -105,9 +107,11 @@ def check_window(application,window,phase=0):
 
 def verify_model():
     model = LiveLandmarker()
+    pipeline = MiddlePipeline(model, AbsolutePalmMapper(ScreenRect(0,0,1920,1080)))
     try:
         for mode in ('original','trial'):
-            model.set_mode(mode)
+            pipeline.set_mode(mode)
+            assert model.mode == 'original'
             stamp = monotonic()
             model.submit(np.zeros((64,64,3),np.uint8),stamp)
             deadline = monotonic()+5
@@ -117,5 +121,5 @@ def verify_model():
             assert result is not None and result.source_timestamp == stamp
             assert not result.hands
     finally:
-        model.close()
-        assert model.wait_closed(5)
+        pipeline.close()
+        assert pipeline.wait_closed(5)

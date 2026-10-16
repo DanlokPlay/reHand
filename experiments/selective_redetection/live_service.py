@@ -10,7 +10,7 @@ from rehand.hand.runtime import HandInputRuntime
 from rehand.settings import SettingsStore
 from rehand.virtual_mouse import VirtualMouse
 from .live_model import LiveLandmarker
-from .live_pipeline import LivePipeline
+from .middle_pipeline import MiddlePipeline
 
 
 class MemorySettings:
@@ -99,7 +99,7 @@ class LiveService(ApplicationService):
                 if not canceled:
                     mapper = AbsolutePalmMapper(self.screen,self.settings.inverse_x,
                                                 control_area=self.settings.active_control_area)
-                    self.pipeline = LivePipeline(model,mapper,clock=self.clock)
+                    self.pipeline = MiddlePipeline(model,mapper,clock=self.clock)
                     if self.mode != 'original':
                         self.pipeline.set_mode(self.mode)
                     self.pipeline.controller.state.enabled = False
