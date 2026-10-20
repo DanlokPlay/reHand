@@ -79,3 +79,28 @@ Record bounded numerical diagnostics, not images/video. Reopen the revised
 trial with VirtualMouse first; a physical failure is not resolved until tested
 by the user. Test foreshortening, malformed/jumping poses, reacquisition while
 closed, rapid double taps, drag release, stale timestamps and phone selection.
+
+## Corrections from the next physical comparison
+
+The first action guard conflated the 90 ms command freshness boundary with
+loss of a measured cycle. With ~74 ms inference latency and 30 Hz replies it
+disarmed normal clicks between replies. Keep the cycle across brief gaps,
+while still refusing stale commands; cancel on actual pose-quality failure
+or extended tracking loss. Regress with 120 Hz polling, 30 Hz inference and
+74 ms delivery delay. Two taps and a held/released drag must work.
+
+The user then confirmed actual release during rotation. A numerical sample
+shows projected tip gap about .12–.14 palms while the inferred spatial gap
+grows to .29–.34, enough for the .26 drag release boundary. For an existing
+down button only, reject a modest depth-only opening while projected gap is
+below .20 palms. A visible opening follows the normal release path. A large
+depth-only opening (at least .60 palms for .12 s) can still release; total
+tracking loss retains the .25 s bound. This is a contact-continuity heuristic,
+not recovered ground truth or a new rule for starting clicks.
+
+A held button may resume the same grab after a brief quality gap and two
+fresh closed observations, without any additional down/click event. Once the
+button has been released, a closed hand cannot start again without opening.
+The test window must show current pinch/grab state; old input events belong
+in a separate, briefly shown line. Numerical replay and physical comparison
+remain distinct evidence.
