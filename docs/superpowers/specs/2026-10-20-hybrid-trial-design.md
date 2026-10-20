@@ -54,3 +54,28 @@ GPU-окружение, проверенные веса и ускорители 
 После стенда и проверки окна запустить отдельный вариант на паузе для
 живого сравнения. Улучшение физического щипка и устранение дрожания не
 объявлять до пользовательской проверки.
+# Live-test correction, 20 October
+
+The first comparison failed: the user reports no phone connection and a burst
+of false clicks with thumb/index directed toward the camera. The app was paused
+and the user closed it. This supersedes any readiness claim for physical use.
+
+Within the already authorized isolated trial, repair the phone picker/application
+path and validate rear-camera 1280x720/60 end to end. Do not alter versions 01–03
+or the main EXE. Direct scrcpy reception already measures 60 FPS on this phone;
+the reported UI connection failure still requires investigation.
+
+Gesture authorization must use raw, same-frame pose quality before any bone
+filter. Reject degenerate, heavily foreshortened or implausibly jumping poses,
+and mismatches between projected WiLoR palm and its same-frame MP palm. Do not
+require agreement with MP fingertips, whose occlusion errors motivated this
+trial. Use an orientation-independent palm crop. Stabilized bones are display
+only and cannot invent finger contact. Require successive measured contact and
+opening samples, preserving ordinary double taps without a cooldown. Any loss
+of quality cancels a pending click and disarms new clicks until a reliable
+opening; held input gets a bounded grace period and unconditional release.
+
+Record bounded numerical diagnostics, not images/video. Reopen the revised
+trial with VirtualMouse first; a physical failure is not resolved until tested
+by the user. Test foreshortening, malformed/jumping poses, reacquisition while
+closed, rapid double taps, drag release, stale timestamps and phone selection.
