@@ -13,7 +13,7 @@ not proof that the hand was physically opened or absent.
 Represent these independently:
 
 * Palm identity/presence authorizes cursor motion and continuity of an existing
-  held button. Full palm loss still releases after the existing lost_after
+  held button. Full palm loss still releases after the existing 320 ms lost_after
   bound; source/identity/epoch changes and pause also release.
 * Fresh trustworthy finger observations alone authorize new clicks/down and
   measured opening. Unknown fingers revoke wheel/new actions and cancel pending
