@@ -54,6 +54,7 @@ class CapturedFrame:
     sequence: int
     timestamp: float
     image: Any
+    source_size: tuple[int, int] | None = None
 
     @property
     def width(self) -> int:

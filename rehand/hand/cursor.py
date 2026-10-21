@@ -1,16 +1,11 @@
 from __future__ import annotations
-
 import math
 import statistics
-import time
-from collections import deque
+from ..clock import monotonic
 from dataclasses import dataclass
-from typing import Iterable, Optional
-
-from ..config import CURSOR_TUNING, HAND_TUNING, CursorTuning
-from .gestures import clamp, tracking_point
-from .tracker import zone_bounds
-
+from typing import Optional
+from ..config import CURSOR_TUNING, ControlArea, CursorTuning
+from .gestures import PALM_ANCHOR_WEIGHTS, clamp, tracking_point
 
 @dataclass(frozen=True)
 class ScreenRect:
@@ -18,113 +13,6 @@ class ScreenRect:
     top: int
     width: int
     height: int
-
-
-class CursorMapper:
-    def __init__(
-        self,
-        screen: ScreenRect,
-        work_zone: Iterable[tuple[float, float]],
-        inverse_x: bool = True,
-    ) -> None:
-        self.screen = screen
-        self.work_zone = tuple(work_zone)
-        self.inverse_x = inverse_x
-
-    def map(self, hand_landmarks) -> tuple[int, int]:
-        x, y = tracking_point(hand_landmarks)
-        return self.map_point(x, y)
-
-    def map_point(self, x: float, y: float) -> tuple[int, int]:
-        left, right, top, bottom = zone_bounds(self.work_zone)
-        normalized_x = clamp((x - left) / max(1e-6, right - left), 0.0, 1.0)
-        normalized_y = clamp((y - top) / max(1e-6, bottom - top), 0.0, 1.0)
-        if self.inverse_x:
-            normalized_x = 1.0 - normalized_x
-        return (
-            self.screen.left + int(round(normalized_x * max(0, self.screen.width - 1))),
-            self.screen.top + int(round(normalized_y * max(0, self.screen.height - 1))),
-        )
-
-
-@dataclass(frozen=True)
-class MotionSample:
-    timestamp: float
-    x: float
-    y: float
-
-
-class MotionHistory:
-    """Short, time-bounded coordinate memory with spike rejection."""
-
-    def __init__(
-        self,
-        window_seconds: float = HAND_TUNING.motion_history_seconds,
-        maximum_samples: int = HAND_TUNING.motion_history_size,
-        minimum_cutoff: float = 3.0,
-        velocity_gain: float = 0.8,
-    ) -> None:
-        self.window_seconds = window_seconds
-        self.samples: deque[MotionSample] = deque(maxlen=maximum_samples)
-        self.minimum_cutoff = minimum_cutoff
-        self.velocity_gain = velocity_gain
-        self.filtered_x: Optional[float] = None
-        self.filtered_y: Optional[float] = None
-        self.filtered_speed = 0.0
-        self.last_at: Optional[float] = None
-        self.last_median: Optional[tuple[float, float]] = None
-
-    @property
-    def current(self) -> Optional[tuple[float, float]]:
-        if self.filtered_x is None or self.filtered_y is None:
-            return None
-        return self.filtered_x, self.filtered_y
-
-    def reset(self) -> None:
-        self.samples.clear()
-        self.filtered_x = None
-        self.filtered_y = None
-        self.filtered_speed = 0.0
-        self.last_at = None
-        self.last_median = None
-
-    @staticmethod
-    def _alpha(cutoff: float, dt: float) -> float:
-        tau = 1.0 / max(1e-6, 2.0 * math.pi * cutoff)
-        return 1.0 / (1.0 + tau / max(1e-4, dt))
-
-    def update(self, x: float, y: float, now: Optional[float] = None) -> tuple[float, float]:
-        now = time.monotonic() if now is None else now
-        if self.last_at is not None and now - self.last_at > self.window_seconds:
-            self.reset()
-        self.samples.append(MotionSample(now, clamp(x, 0.0, 1.0), clamp(y, 0.0, 1.0)))
-        cutoff_time = now - self.window_seconds
-        while self.samples and self.samples[0].timestamp < cutoff_time:
-            self.samples.popleft()
-
-        recent = tuple(self.samples)[-3:]
-        median_x = sorted(sample.x for sample in recent)[len(recent) // 2]
-        median_y = sorted(sample.y for sample in recent)[len(recent) // 2]
-        if self.filtered_x is None or self.filtered_y is None or self.last_at is None:
-            self.filtered_x, self.filtered_y = median_x, median_y
-            self.last_median = (median_x, median_y)
-            self.last_at = now
-            return median_x, median_y
-
-        dt = max(1e-4, min(0.1, now - self.last_at))
-        previous_median = self.last_median or (median_x, median_y)
-        raw_speed = math.hypot(
-            median_x - previous_median[0], median_y - previous_median[1]
-        ) / dt
-        speed_alpha = self._alpha(1.0, dt)
-        self.filtered_speed += (raw_speed - self.filtered_speed) * speed_alpha
-        cutoff = self.minimum_cutoff + self.velocity_gain * self.filtered_speed
-        alpha = self._alpha(cutoff, dt)
-        self.filtered_x += (median_x - self.filtered_x) * alpha
-        self.filtered_y += (median_y - self.filtered_y) * alpha
-        self.last_median = (median_x, median_y)
-        self.last_at = now
-        return self.filtered_x, self.filtered_y
 
 
 @dataclass(frozen=True)
@@ -158,20 +46,52 @@ class PalmPoseEstimator:
     ) -> None:
         self.scale_smoothing_seconds = scale_smoothing_seconds
         self.scale_reanchor_ratio = scale_reanchor_ratio
-        self.center_history = MotionHistory()
         self.smoothed_scale: Optional[float] = None
+        self.smoothed_radius: Optional[float] = None
         self.last_at: Optional[float] = None
+        self._anchor_reference = None
 
     def reset(self) -> None:
-        self.center_history.reset()
         self.smoothed_scale = None
+        self.smoothed_radius = None
         self.last_at = None
+        self._anchor_reference = None
+
+    def _supported_anchor(self, hand, width, height, now):
+        landmarks = hand.landmark
+        raw = tracking_point(hand)
+        visible = [i for i in self.SUPPORT_INDICES
+                   if .005 <= landmarks[i].x <= .995 and .005 <= landmarks[i].y <= .995]
+        if self.last_at is not None and not 0 < now-self.last_at <= .18:
+            self._anchor_reference = None
+        if len(visible) == len(self.SUPPORT_INDICES):
+            self._anchor_reference = ([(landmarks[i].x*width, landmarks[i].y*height)
+                                      for i in self.SUPPORT_INDICES],
+                                      (raw[0]*width, raw[1]*height))
+        elif 0 not in visible and len(visible) >= 3 and self._anchor_reference is not None:
+            old, anchor = self._anchor_reference
+            pairs = [(old[self.SUPPORT_INDICES.index(i)],
+                      (landmarks[i].x*width, landmarks[i].y*height)) for i in visible]
+            first = tuple(sum(a[j] for a, _ in pairs)/len(pairs) for j in (0, 1))
+            second = tuple(sum(b[j] for _, b in pairs)/len(pairs) for j in (0, 1))
+            denom = sum((a[0]-first[0])**2+(a[1]-first[1])**2 for a, _ in pairs)
+            if denom > 1:
+                a = sum((p[0]-first[0])*(q[0]-second[0])
+                        +(p[1]-first[1])*(q[1]-second[1]) for p, q in pairs)/denom
+                b = sum((p[0]-first[0])*(q[1]-second[1])
+                        -(p[1]-first[1])*(q[0]-second[0]) for p, q in pairs)/denom
+                if .25 <= a*a+b*b <= 4:
+                    dx, dy = anchor[0]-first[0], anchor[1]-first[1]
+                    return ((second[0]+a*dx-b*dy)/width,
+                            (second[1]+b*dx+a*dy)/height)
+        return raw
 
     @staticmethod
     def _pixel_distance(point_a, point_b, width: int, height: int) -> float:
-        return math.hypot(
-            (point_a.x - point_b.x) * width,
-            (point_a.y - point_b.y) * height,
+        return math.sqrt(
+            ((point_a.x - point_b.x) * width) ** 2
+            + ((point_a.y - point_b.y) * height) ** 2
+            + ((getattr(point_a, "z", 0.0) - getattr(point_b, "z", 0.0)) * width) ** 2
         )
 
     def update(
@@ -181,46 +101,49 @@ class PalmPoseEstimator:
         frame_height: int,
         now: Optional[float] = None,
     ) -> PalmPose:
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else now
         landmarks = hand_landmarks.landmark
         support = [landmarks[index] for index in self.SUPPORT_INDICES]
-        # Wrist + middle-finger MCP was the most stable control point in the
-        # earlier absolute implementation. Finger tips and pinch geometry do
-        # not participate, so forming a gesture cannot move the pointer by
-        # itself.
-        center_x = (landmarks[0].x + landmarks[9].x) / 2.0
-        center_y = (landmarks[0].y + landmarks[9].y) / 2.0
+        center_x, center_y = self._supported_anchor(hand_landmarks, frame_width, frame_height, now)
         candidates = [
             self._pixel_distance(landmarks[first], landmarks[second], frame_width, frame_height)
             for first, second in self.SCALE_PAIRS
         ]
         raw_scale = max(1.0, statistics.median(candidates))
+        center_z = sum(
+            float(getattr(landmarks[index], "z", 0.0)) * weight
+            for index, weight in PALM_ANCHOR_WEIGHTS
+        )
+        raw_radius = 0.85 * math.sqrt(sum(
+                ((float(point.x) - center_x) * frame_width) ** 2
+                + ((float(point.y) - center_y) * frame_height) ** 2
+                + ((float(getattr(point, "z", 0.0)) - center_z) * frame_width) ** 2
+            for point in support
+        ) / len(support))
 
         reanchor_required = False
         if self.smoothed_scale is None or self.last_at is None:
             self.smoothed_scale = raw_scale
+            self.smoothed_radius = raw_radius
         else:
+            dt = max(0.001, min(0.1, now - self.last_at))
+            alpha = 1.0 - math.exp(-dt / max(0.001, self.scale_smoothing_seconds))
             scale_change = abs(raw_scale - self.smoothed_scale) / max(1.0, self.smoothed_scale)
             if scale_change >= self.scale_reanchor_ratio:
-                self.smoothed_scale = raw_scale
+                self.smoothed_scale += (raw_scale - self.smoothed_scale) * alpha
                 reanchor_required = True
             else:
-                dt = max(0.001, min(0.1, now - self.last_at))
-                alpha = 1.0 - math.exp(-dt / max(0.001, self.scale_smoothing_seconds))
                 self.smoothed_scale += (raw_scale - self.smoothed_scale) * alpha
+            self.smoothed_radius += (raw_radius - self.smoothed_radius) * alpha
         self.last_at = now
         # Do not median-filter the anchor here: that costs one or two complete
         # landmark results. The final cursor smoother handles visible jitter.
         stable_pixel_x = center_x * frame_width
         stable_pixel_y = center_y * frame_height
-        raw_pixel_x = center_x * frame_width
-        raw_pixel_y = center_y * frame_height
-        half_width = max(
-            abs(float(point.x) * frame_width - raw_pixel_x) for point in support
-        )
-        half_height = max(
-            abs(float(point.y) * frame_height - raw_pixel_y) for point in support
-        )
+        # A circular 3D palm radius does not expand or shrink when the hand
+        # rolls in the image. Fusion uses it as a stable size estimate.
+        half_width = self.smoothed_radius
+        half_height = self.smoothed_radius
         return PalmPose(
             stable_pixel_x,
             stable_pixel_y,
@@ -239,30 +162,24 @@ class AbsolutePalmMapper:
         screen: ScreenRect,
         inverse_x: bool = True,
         tuning: CursorTuning = CURSOR_TUNING,
+        *,
+        control_area: ControlArea | None = None,
     ) -> None:
         self.screen = screen
         self.inverse_x = inverse_x
         self.tuning = tuning
-        self.margin_x: Optional[float] = None
-        self.margin_y: Optional[float] = None
-        self.last_at: Optional[float] = None
+        self.control_area = control_area or ControlArea(
+            tuning.absolute_control_left, tuning.absolute_control_right,
+            tuning.absolute_control_top, tuning.absolute_control_bottom,
+        )
+        self._mapped = False
 
     def reset(self, _current_cursor: Optional[tuple[int, int]] = None) -> None:
-        self.margin_x = None
-        self.margin_y = None
-        self.last_at = None
+        self._mapped = False
 
     @property
     def anchored(self) -> bool:
-        return self.margin_x is not None and self.margin_y is not None
-
-    def _smooth_margin(self, current: Optional[float], target: float, dt: float) -> float:
-        if current is None:
-            return target
-        alpha = 1.0 - math.exp(
-            -dt / max(0.001, self.tuning.absolute_margin_smoothing_seconds)
-        )
-        return current + (target - current) * alpha
+        return self._mapped
 
     def map_pose(
         self,
@@ -270,40 +187,25 @@ class AbsolutePalmMapper:
         frame_width: int,
         frame_height: int,
         now: Optional[float] = None,
-        allow_margin_update: bool = True,
     ) -> tuple[int, int]:
-        now = time.monotonic() if now is None else float(now)
         width = max(1.0, float(frame_width))
         height = max(1.0, float(frame_height))
         center_x = clamp(pose.x / width, 0.0, 1.0)
         center_y = clamp(pose.y / height, 0.0, 1.0)
-        target_margin_x = clamp(
-            pose.half_width / width + self.tuning.absolute_margin_safety,
-            self.tuning.absolute_margin_minimum_x,
-            self.tuning.absolute_margin_maximum,
-        )
-        target_margin_y = clamp(
-            pose.half_height / height + self.tuning.absolute_margin_safety,
-            self.tuning.absolute_margin_minimum_y,
-            self.tuning.absolute_margin_maximum,
-        )
-        dt = (
-            0.0
-            if self.last_at is None
-            else max(0.001, min(0.1, now - self.last_at))
-        )
-        if self.margin_x is None or allow_margin_update:
-            self.margin_x = self._smooth_margin(self.margin_x, target_margin_x, dt)
-        if self.margin_y is None or allow_margin_update:
-            self.margin_y = self._smooth_margin(self.margin_y, target_margin_y, dt)
-        self.last_at = now
+        # The asymmetric control rectangle leaves space for extended fingers
+        # above the palm anchor and for the wrist below it. Its coordinates
+        # stay fixed across gestures, depth changes and tracking restarts.
+        self._mapped = True
+        area = self.control_area
         normalized_x = clamp(
-            (center_x - self.margin_x) / max(1e-6, 1.0 - 2.0 * self.margin_x),
+            (center_x - area.left)
+            / max(1e-6, area.right - area.left),
             0.0,
             1.0,
         )
         normalized_y = clamp(
-            (center_y - self.margin_y) / max(1e-6, 1.0 - 2.0 * self.margin_y),
+            (center_y - area.top)
+            / max(1e-6, area.bottom - area.top),
             0.0,
             1.0,
         )
@@ -317,123 +219,6 @@ class AbsolutePalmMapper:
         )
 
 
-class RelativeCursorMapper:
-    """Linear relative cursor mapping normalized by the visible palm size."""
-
-    def __init__(
-        self,
-        screen: ScreenRect,
-        inverse_x: bool = True,
-        gain: float = CURSOR_TUNING.relative_gain,
-        deadzone_pixels: float = CURSOR_TUNING.relative_deadzone_pixels,
-        maximum_delta_palms: float = CURSOR_TUNING.relative_max_delta_palms,
-    ) -> None:
-        self.screen = screen
-        self.inverse_x = inverse_x
-        self.gain = gain
-        self.deadzone_pixels = deadzone_pixels
-        self.maximum_delta_palms = maximum_delta_palms
-        self.previous_pose: Optional[PalmPose] = None
-        self.cursor_x = screen.left + max(0, screen.width - 1) / 2.0
-        self.cursor_y = screen.top + max(0, screen.height - 1) / 2.0
-        self.pending_x = 0.0
-        self.pending_y = 0.0
-        self.output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
-
-    @property
-    def anchored(self) -> bool:
-        return self.previous_pose is not None
-
-    def reset(self, current_cursor: Optional[tuple[int, int]] = None) -> None:
-        self.previous_pose = None
-        self.pending_x = 0.0
-        self.pending_y = 0.0
-        if current_cursor is not None:
-            self.cursor_x = float(current_cursor[0])
-            self.cursor_y = float(current_cursor[1])
-            self._clamp_cursor()
-            self.output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
-
-    def _clamp_cursor(self) -> None:
-        self.cursor_x = clamp(
-            self.cursor_x,
-            float(self.screen.left),
-            float(self.screen.left + max(0, self.screen.width - 1)),
-        )
-
-    def seed_absolute(
-        self,
-        pose: PalmPose,
-        frame_width: int,
-        frame_height: int,
-    ) -> tuple[int, int]:
-        normalized_x = clamp(pose.x / max(1.0, float(frame_width)), 0.0, 1.0)
-        normalized_y = clamp(pose.y / max(1.0, float(frame_height)), 0.0, 1.0)
-        if self.inverse_x:
-            normalized_x = 1.0 - normalized_x
-        self.cursor_x = self.screen.left + normalized_x * max(0, self.screen.width - 1)
-        self.cursor_y = self.screen.top + normalized_y * max(0, self.screen.height - 1)
-        self._clamp_cursor()
-        self.previous_pose = pose
-        self.pending_x = 0.0
-        self.pending_y = 0.0
-        self.output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
-        return self.output
-
-    def reanchor(self, pose: PalmPose) -> None:
-        """Keep the system cursor still while accepting a corrected hand pose."""
-        self.previous_pose = pose
-        self.pending_x = 0.0
-        self.pending_y = 0.0
-        self.cursor_y = clamp(
-            self.cursor_y,
-            float(self.screen.top),
-            float(self.screen.top + max(0, self.screen.height - 1)),
-        )
-
-    def update(
-        self,
-        pose: PalmPose,
-        current_cursor: Optional[tuple[int, int]] = None,
-    ) -> Optional[tuple[int, int]]:
-        if self.previous_pose is None:
-            self.reset(current_cursor)
-            self.previous_pose = pose
-            return None
-
-        previous = self.previous_pose
-        self.previous_pose = pose
-        if pose.reanchor_required:
-            self.pending_x = 0.0
-            self.pending_y = 0.0
-            return None
-
-        scale = max(1.0, (previous.scale + pose.scale) / 2.0)
-        delta_x_palms = (pose.x - previous.x) / scale
-        delta_y_palms = (pose.y - previous.y) / scale
-        if math.hypot(delta_x_palms, delta_y_palms) > self.maximum_delta_palms:
-            self.pending_x = 0.0
-            self.pending_y = 0.0
-            return None
-        if self.inverse_x:
-            delta_x_palms *= -1.0
-
-        self.pending_x += delta_x_palms * max(0, self.screen.width - 1) * self.gain
-        self.pending_y += delta_y_palms * max(0, self.screen.height - 1) * self.gain
-        if math.hypot(self.pending_x, self.pending_y) < self.deadzone_pixels:
-            return None
-
-        self.cursor_x += self.pending_x
-        self.cursor_y += self.pending_y
-        self.pending_x = 0.0
-        self.pending_y = 0.0
-        self._clamp_cursor()
-        output = (int(round(self.cursor_x)), int(round(self.cursor_y)))
-        if output == self.output:
-            return None
-        self.output = output
-        return output
-
 class AdaptiveCursorSmoother:
     def __init__(self, tuning: CursorTuning = CURSOR_TUNING) -> None:
         self.tuning = tuning
@@ -442,13 +227,17 @@ class AdaptiveCursorSmoother:
         self.last_move_at = 0.0
         self.output_x = 0
         self.output_y = 0
+        self.last_target: Optional[tuple[int, int]] = None
+        self.target_changed_at = 0.0
 
     def reset(self, x: int, y: int, now: Optional[float] = None) -> None:
         self.smooth_x = float(x)
         self.smooth_y = float(y)
         self.output_x = int(x)
         self.output_y = int(y)
-        self.last_move_at = time.monotonic() if now is None else now
+        self.last_move_at = monotonic() if now is None else now
+        self.last_target = (int(x), int(y))
+        self.target_changed_at = self.last_move_at
 
     def update(
         self,
@@ -456,19 +245,28 @@ class AdaptiveCursorSmoother:
         target_y: int,
         now: Optional[float] = None,
         movement_scale: float = 1.0,
+        *,
+        precise: bool = False,
     ) -> Optional[tuple[int, int]]:
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else float(now)
         if self.smooth_x is None or self.smooth_y is None:
             self.reset(target_x, target_y, now)
             return target_x, target_y
-        if now - self.last_move_at < self.tuning.move_interval:
+
+        target = (int(target_x), int(target_y))
+        if target != self.last_target:
+            self.last_target = target
+            self.target_changed_at = now
+
+        dt = now - self.last_move_at if self.last_move_at else 0.016
+        if dt < 0.003:
             return None
 
         scaled_target_x = self.smooth_x + (target_x - self.smooth_x) * clamp(
-            movement_scale, 0.05, 1.0
+            movement_scale, 0.0, 1.0
         )
         scaled_target_y = self.smooth_y + (target_y - self.smooth_y) * clamp(
-            movement_scale, 0.05, 1.0
+            movement_scale, 0.0, 1.0
         )
         dx = scaled_target_x - self.smooth_x
         dy = scaled_target_y - self.smooth_y
@@ -477,13 +275,36 @@ class AdaptiveCursorSmoother:
             self.tuning.deadzone_max_pixels - self.tuning.deadzone_pixels,
             distance * 0.02,
         )
-        if distance <= deadzone:
+        # A small moving target is usually landmark noise. If it stops at a
+        # precise position, gradually remove the noise gate so the cursor can
+        # finish a deliberate small adjustment without a permanent offset.
+        settled = clamp(
+            (now - self.target_changed_at - self.tuning.cursor_settle_delay_seconds)
+            / max(0.001, self.tuning.cursor_settle_ramp_seconds),
+            0.0,
+            1.0,
+        )
+        deadzone += (1.0 - deadzone) * settled
+        if distance <= 0.25:
             self.last_move_at = now
             return None
+
+        # During a grab, small movement is an intentional drop adjustment;
+        # keep temporal smoothing, but do not suppress it as pointing noise.
+        if not precise and distance < deadzone:
+            deadzone_ratio = max(0.0, (distance - 0.25) / max(0.1, deadzone - 0.25))
+            deadzone_weight = deadzone_ratio * deadzone_ratio
+        else:
+            deadzone_weight = 1.0
+
         response = clamp(distance / self.tuning.fast_distance_pixels, 0.0, 1.0)
-        alpha = self.tuning.smoothing_min_alpha + response * (
+        base_alpha = self.tuning.smoothing_min_alpha + response * (
             self.tuning.smoothing_max_alpha - self.tuning.smoothing_min_alpha
         )
+        # Time-corrected exponential decay for consistent dynamics at any refresh rate
+        alpha = 1.0 - math.pow(max(0.001, 1.0 - base_alpha), max(0.05, dt / 0.016667))
+        alpha = clamp(alpha * deadzone_weight, 0.0, 1.0)
+
         self.smooth_x += dx * alpha
         self.smooth_y += dy * alpha
         output = (int(round(self.smooth_x)), int(round(self.smooth_y)))

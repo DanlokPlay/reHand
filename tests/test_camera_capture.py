@@ -87,3 +87,75 @@ def test_repeated_virtual_camera_slate_is_treated_as_unavailable():
     changed = slate.copy()
     changed[0, 0] = 1
     assert not virtual_stream_is_stalled((slate, slate.copy(), changed))
+
+
+class MockCapture:
+    def __init__(self, frame_shape=(720, 1280, 3), fail_count=0):
+        self.frame_shape = frame_shape
+        self.read_calls = 0
+        self.fail_count = fail_count
+
+    def set(self, *_args):
+        return True
+
+    def read(self):
+        self.read_calls += 1
+        if self.read_calls <= self.fail_count:
+            return False, None
+        return True, np.zeros(self.frame_shape, dtype=np.uint8)
+
+    def release(self):
+        pass
+
+
+def test_apply_mode_fast_fails_on_strict_resolution_mismatch():
+    from rehand.camera.capture import CameraService
+
+    service = CameraService(strict_resolution=True)
+    cap = MockCapture(frame_shape=(720, 1280, 3))
+
+    probe = service._apply_mode(cap, width=1920, height=1080, sample_count=10)
+
+    # Must fast-fail on the very first read
+    assert cap.read_calls == 1
+    assert (probe.width, probe.height) == (1280, 720)
+
+
+def test_apply_mode_aborts_on_consecutive_failures():
+    from rehand.camera.capture import CameraService
+
+    service = CameraService(strict_resolution=True)
+    cap = MockCapture(fail_count=100)
+
+    probe = service._apply_mode(cap, width=1280, height=720, sample_count=10)
+
+    # Aborts after 2 consecutive failures, instead of trying all 13 samples
+    assert cap.read_calls == 2
+    assert probe.width == 0
+
+
+def test_camera_probe_does_not_confuse_buffered_burst_with_frame_rate():
+    from rehand.camera.capture import CameraService
+
+    probe = CameraService()._apply_mode(
+        MockCapture(), width=1280, height=720, sample_count=10,
+    )
+
+    assert probe.measured_fps == 0.0
+
+
+def test_camera_probe_measures_sustained_thirty_fps(monkeypatch):
+    from rehand.camera import capture as camera_capture
+
+    clock = [0.0]
+
+    def next_frame_time():
+        clock[0] += 1 / 30
+        return clock[0]
+
+    monkeypatch.setattr(camera_capture, "monotonic", next_frame_time)
+    probe = camera_capture.CameraService()._apply_mode(
+        MockCapture(), width=1280, height=720, sample_count=10,
+    )
+
+    assert 29.0 <= probe.measured_fps <= 31.0

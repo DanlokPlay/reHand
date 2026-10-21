@@ -1,0 +1,9 @@
+{
+  "name": "RTMPose-m Hand5 256x256",
+  "sha256": "39e858936bca0f94c09847d4e70b68a51d6c0adac61f36b457fcadb54621cd29",
+  "source": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.zip",
+  "project": "https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose#hand-2d-21-keypoints",
+  "code_license": "https://github.com/open-mmlab/mmpose/blob/main/LICENSE",
+  "runtime_license": "onnxruntime/LICENSE",
+  "usage": "Optional local hand refinement; no images sent to a service. Dataset and model provenance follow the authors' project."
+}

@@ -43,3 +43,10 @@ def test_unique_frame_meter_does_not_count_duplicated_virtual_frames():
         value = meter.tick(frame, index / 60.0)
 
     assert 29.0 <= value <= 31.0
+
+
+def test_frame_rate_meter_reports_slow_stream_instead_of_permanent_zero():
+    meter = FrameRateMeter()
+    for index in range(40):
+        measured = meter.tick(index / 8)
+    assert 7.9 < measured < 8.1

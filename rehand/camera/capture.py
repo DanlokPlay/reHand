@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from ..clock import monotonic
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -17,6 +18,7 @@ from ..config import (
     CAMERA_PROFILE_PATH,
     CAMERA_TARGET_FPS,
 )
+from ..performance import FrameRateMeter
 from ..state import CameraStatus, StartupStage
 from .models import CameraCandidate, CameraProfile, CameraSource, CapturedFrame
 from .profiles import (
@@ -24,6 +26,8 @@ from .profiles import (
     camera_fourcc_order,
     choose_best_camera_candidate,
 )
+from .lighting import LowLightBrightener
+from .priority import CameraPriorityLease
 
 
 ProgressCallback = Callable[[StartupStage], None]
@@ -103,7 +107,7 @@ class LatestFrameBuffer:
             self._condition.notify_all()
 
     def publish(self, image, timestamp: float | None = None) -> CapturedFrame:
-        timestamp = time.monotonic() if timestamp is None else float(timestamp)
+        timestamp = monotonic() if timestamp is None else float(timestamp)
         with self._condition:
             self._sequence += 1
             packet = CapturedFrame(self._sequence, timestamp, image)
@@ -116,13 +120,13 @@ class LatestFrameBuffer:
         after_sequence: int = 0,
         timeout: float = 0.0,
     ) -> CapturedFrame | None:
-        deadline = time.monotonic() + max(0.0, timeout)
+        deadline = monotonic() + max(0.0, timeout)
         with self._condition:
             while (
                 not self._closed
                 and (self._latest is None or self._latest.sequence <= after_sequence)
             ):
-                remaining = deadline - time.monotonic()
+                remaining = deadline - monotonic()
                 if remaining <= 0:
                     break
                 self._condition.wait(remaining)
@@ -149,6 +153,7 @@ class CameraService:
         is_virtual: bool = False,
         strict_resolution: bool = False,
         use_saved_profile: bool = True,
+        camera_mode: str = 'auto',
     ) -> None:
         self.device_index = device_index
         self.device_id = device_id
@@ -158,6 +163,9 @@ class CameraService:
         self.is_virtual = bool(is_virtual)
         self.strict_resolution = bool(strict_resolution)
         self.use_saved_profile = bool(use_saved_profile)
+        self.camera_mode = camera_mode if camera_mode in ('auto', 'smooth', 'smooth_bright') else 'auto'
+        self._priority_lease = None
+        self._brightener = None
         self.profile_path = Path(profile_path)
         self.candidate_modes = candidate_modes
         self.capture: Optional[cv2.VideoCapture] = None
@@ -169,6 +177,7 @@ class CameraService:
         self._reader_stop = threading.Event()
         self._buffer = LatestFrameBuffer()
         self._delivered_sequence = 0
+        self._capture_meter = FrameRateMeter(minimum_samples=8, warmup_seconds=0.25)
 
     def _notify(self, stage: StartupStage, callback: Optional[ProgressCallback]) -> None:
         with self._lock:
@@ -233,14 +242,21 @@ class CameraService:
         sample_count: int = 10,
     ) -> CameraProbe:
         try:
-            capture.set(cv2.CAP_PROP_CONVERT_RGB, 1)
-            capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            capture.set(cv2.CAP_PROP_FPS, requested_fps)
+            has_get = hasattr(capture, "get")
+            cur_w = int(round(capture.get(cv2.CAP_PROP_FRAME_WIDTH))) if has_get else -1
+            cur_h = int(round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))) if has_get else -1
+            if cur_w != width:
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            if cur_h != height:
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            if requested_fps:
+                cur_fps = int(round(capture.get(cv2.CAP_PROP_FPS))) if has_get else -1
+                if cur_fps != requested_fps:
+                    capture.set(cv2.CAP_PROP_FPS, requested_fps)
             if fourcc:
                 capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
             capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        except (cv2.error, TypeError, ValueError):
+        except (cv2.error, TypeError, ValueError, AttributeError):
             return CameraProbe()
         timestamps: list[float] = []
         actual_width = actual_height = 0
@@ -250,20 +266,28 @@ class CameraService:
         successful_samples = 0
         placeholder_seen = False
         virtual_samples: list[np.ndarray] = []
-        total_samples = max(3, sample_count)
-        warmup_count = 3
+        total_samples = max(2, sample_count)
+        warmup_count = 1
+        consecutive_failures = 0
         for index in range(warmup_count + total_samples):
             try:
                 ok, raw_frame = capture.read()
             except cv2.error:
                 ok, raw_frame = False, None
-            captured_at = time.monotonic()
+            captured_at = monotonic()
             frame = normalize_camera_frame(raw_frame) if ok else None
             if frame is None:
+                consecutive_failures += 1
+                if consecutive_failures >= 2:
+                    break
                 continue
+            consecutive_failures = 0
             if self.is_virtual and is_virtual_camera_placeholder(frame):
                 placeholder_seen = True
                 continue
+            actual_height, actual_width = frame.shape[:2]
+            if self.strict_resolution and (actual_width, actual_height) != (width, height):
+                return CameraProbe(width=actual_width, height=actual_height)
             if index >= warmup_count:
                 timestamps.append(captured_at)
                 successful_samples += 1
@@ -275,15 +299,16 @@ class CameraService:
                     )
             latest_frame = frame
             latest_timestamp = captured_at
-            actual_height, actual_width = frame.shape[:2]
         if placeholder_seen or virtual_stream_is_stalled(virtual_samples):
             return CameraProbe(placeholder=True)
         if latest_frame is None or successful_samples <= 0 or len(valid_shapes) > 1:
             return CameraProbe()
         measured_fps = 0.0
-        if len(timestamps) >= 3:
+        if len(timestamps) >= 2:
             elapsed = timestamps[-1] - timestamps[0]
-            if elapsed > 1e-6:
+            # Some drivers immediately drain buffered startup frames. That
+            # short burst is not the camera's sustainable frame rate.
+            if elapsed >= 0.08:
                 measured_fps = (len(timestamps) - 1) / elapsed
         return CameraProbe(
             width=actual_width,
@@ -327,6 +352,17 @@ class CameraService:
             device_name=self.device_name or f"Камера {self.device_index + 1}",
             backend=candidate.backend,
         )
+        if self.camera_mode != 'auto' and not self.is_virtual:
+            paths = sorted(self.device_sources, key=lambda source: source.backend != cv2.CAP_MSMF)
+            path = next((source.path for source in paths if source.path), '')
+            try:
+                if not path:
+                    raise OSError('Camera control path unavailable')
+                self._priority_lease = CameraPriorityLease(path)
+            except OSError:
+                self.status.warning = 'Драйвер не разрешил приоритет плавности; используется автоматика камеры.'
+            if self.camera_mode == 'smooth_bright':
+                self._brightener = LowLightBrightener()
         self._start_reader(capture)
         return self.status
 
@@ -334,10 +370,14 @@ class CameraService:
         self._reader_stop.clear()
         self._buffer.reset()
         self._delivered_sequence = 0
+        self._capture_meter.reset()
         if self._prefetched_frame is not None:
+            frame = self._prefetched_frame
+            if self._brightener is not None:
+                frame = self._brightener.apply(frame, self._prefetched_timestamp or monotonic())
             self._buffer.publish(
-                self._prefetched_frame,
-                self._prefetched_timestamp or time.monotonic(),
+                frame,
+                self._prefetched_timestamp or monotonic(),
             )
             self._prefetched_frame = None
             self._prefetched_timestamp = 0.0
@@ -355,17 +395,22 @@ class CameraService:
                 ok, raw_frame = capture.read()
             except cv2.error:
                 ok, raw_frame = False, None
-            captured_at = time.monotonic()
+            captured_at = monotonic()
             if self._reader_stop.is_set():
                 break
             frame = normalize_camera_frame(raw_frame) if ok else None
             if frame is None:
                 time.sleep(0.005)
                 continue
+            if self._brightener is not None:
+                frame = self._brightener.apply(frame, captured_at)
             packet = self._buffer.publish(frame, captured_at)
+            measured_fps = self._capture_meter.tick(captured_at)
             with self._lock:
                 self.status.last_frame_sequence = packet.sequence
                 self.status.last_frame_at = packet.timestamp
+                if measured_fps > 0.0:
+                    self.status.fps = measured_fps
 
     def open(self, callback: Optional[ProgressCallback] = None) -> CameraStatus:
         self.close()
@@ -402,36 +447,44 @@ class CameraService:
                             modes.append(mode)
 
             placeholder_formats: set[str] = set()
+            capture = self._open_capture(backend)
+            if capture is None:
+                continue
             for width, height, requested_fps, fourcc, cached in modes:
                 if fourcc in placeholder_formats:
                     continue
-                capture = self._open_capture(backend)
-                if capture is None:
-                    break
+                if hasattr(capture, "isOpened") and not capture.isOpened():
+                    capture = self._open_capture(backend)
+                    if capture is None:
+                        break
                 probe = self._apply_mode(
                     capture,
                     width,
                     height,
                     requested_fps=requested_fps,
                     fourcc=fourcc,
-                    sample_count=5 if (width, height) == (
-                        profile.width if profile else -1,
-                        profile.height if profile else -1,
-                    ) else 8,
+                    sample_count=10,
                 )
                 if probe.placeholder:
                     virtual_placeholder_seen = True
                     placeholder_formats.add(fourcc)
-                    capture.release()
                     continue
                 if probe.width <= 0 or probe.height <= 0:
-                    capture.release()
+                    if hasattr(capture, "release"):
+                        capture.release()
+                    capture = self._open_capture(backend)
+                    if capture is None:
+                        break
                     continue
                 if self.strict_resolution and (probe.width, probe.height) != (
                     width,
                     height,
                 ):
-                    capture.release()
+                    if hasattr(capture, "release"):
+                        capture.release()
+                    capture = self._open_capture(backend)
+                    if capture is None:
+                        break
                     continue
                 candidate = CameraCandidate(
                     backend=backend,
@@ -455,6 +508,7 @@ class CameraService:
                     self._prefetched_frame = probe.frame
                     self._prefetched_timestamp = probe.timestamp
                     return self._activate(capture, candidate, cached)
+            if hasattr(capture, "release"):
                 capture.release()
 
         selected = choose_best_camera_candidate(attempts)
@@ -526,7 +580,8 @@ class CameraService:
         self._prefetched_frame = probe.frame
         self._prefetched_timestamp = probe.timestamp
         status = self._activate(capture, fallback)
-        status.warning = "Профиль камеры нестабилен; выбран лучший доступный."
+        warning = "Профиль камеры нестабилен; выбран лучший доступный."
+        status.warning = f'{status.warning} {warning}' if status.warning else warning
         return status
 
     def read_latest(
@@ -557,6 +612,14 @@ class CameraService:
             capture.release()
         if reader is not None and reader.is_alive() and reader is not threading.current_thread():
             reader.join(timeout=0.5)
+        if self._priority_lease is not None:
+            try:
+                self._priority_lease.close()
+            except OSError:
+                self.status.warning = 'Не удалось вернуть исходный режим камеры. Переподключите камеру.'
+            else:
+                self._priority_lease = None
+        self._brightener = None
 
 
 class AsyncCameraLoader:

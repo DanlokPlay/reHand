@@ -32,7 +32,9 @@ class FrameRateMeter:
             self._started_at = now
         self._timestamps.append(now)
         cutoff = now - self.window_seconds
-        while len(self._timestamps) > 1 and self._timestamps[0] < cutoff:
+        # A slow stream still needs a reading: keep enough samples to warm up
+        # even when collecting them takes longer than the nominal window.
+        while len(self._timestamps) > self.minimum_samples and self._timestamps[0] < cutoff:
             self._timestamps.popleft()
 
         if now - self._started_at < self.warmup_seconds:

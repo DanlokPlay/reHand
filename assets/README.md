@@ -1,17 +1,28 @@
-# Runtime models
+# Ресурсы приложения
 
-`hand_landmarker.task` is the MediaPipe Hand Landmarker float16 model bundle, version 1.
+`hand_landmarker.task` — MediaPipe Hand Landmarker. Используется локально,
+включается в готовую программу. Для основного режима распознавания
+достаточно этой модели.
 
-Canonical source:
-https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+`rtmpose_hand5.onnx` — дополнительный локальный оценщик точек кисти для
+переключателя «Уточнение пальцев · RTMPose». Источник, SHA256 и ссылки на
+лицензии/описание модели находятся в `rtmpose_hand5.json`. Модель запускается
+только при включённой надстройке. Сборка сверяет её контрольную сумму.
+В EXE также включены ONNX Runtime, его LICENSE и ThirdPartyNotices.
 
-Expected SHA-256:
-`fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`
+Оба файла весов сохраняются в исходниках и включаются в EXE, чтобы
+переключатели надстроек работали без загрузки моделей во время использования.
+Python-зависимости устанавливаются из `req.txt`; локальная папка vendor не нужна.
 
-`face_landmarker.task` is the official MediaPipe Face Landmarker float16 model bundle.
+## Телефон
 
-Canonical source:
-https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task
+`scrcpy/` содержит файлы официального portable-выпуска scrcpy 4.1 для Windows
+x64: scrcpy, ADB, сервер Android и необходимые библиотеки. При сборке они
+включаются внутрь EXE в `runtime/scrcpy/`.
 
-Expected SHA-256:
-`64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`
+Источник, версия и SHA-256 официального архива и каждого файла указаны
+в `scrcpy/manifest.json`. Лицензия scrcpy находится в `scrcpy/LICENSE.txt`,
+ссылки на исходники и лицензии зависимостей — в `scrcpy/NOTICE.txt`.
+Сборка прекращается при несовпадении контрольной суммы.
+
+Общий указатель: [сторонние компоненты](../THIRD_PARTY_NOTICES.md).

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-import time
+from ..clock import monotonic
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from ..config import HAND_TUNING, HandTuning
+from ..config import HAND_TUNING, TRACKING_TUNING, HandTuning
 from ..state import HandControlState
-from .gestures import GestureObservation, clamp, update_confidence
+from .gestures import GestureObservation, clamp
+from .drag_contact import DragContactWatch
 from .session import TrackingState
 
 
@@ -41,25 +42,36 @@ class HandController:
         self.v_release_progress = 0.0
         self.v_waiting_for_release = False
         self.pinch_confidence = 0.0
-        self.scroll_up_confidence = 0.0
-        self.scroll_down_confidence = 0.0
-        self.pinch_started_at = 0.0
+        self.pinch_started_at: Optional[float] = None
+        self.pinch_contact_at: Optional[float] = None
         self.pinch_release_started_at = 0.0
+        self.pinch_release_sample_at = None
+        self.require_measured_drag_release = False
+        self.preserve_drag_on_finger_loss = False
+        self.drag_contact = DragContactWatch(tuning.pinch_occlusion_grace)
         self.pinch_unavailable_since = 0.0
         self.pinch_was_pressed = False
         self.pinch_dragging = False
         self.pinch_state = PinchState.OPEN
-        self.scroll_accumulator = 0.0
         self.active_scroll_direction: Optional[str] = None
+        self.last_scroll_sample_at = None
+        self.scroll_supported = False
         self.release_feedback_until = 0.0
         self.last_click_at = 0.0
         self.last_double_click_at = 0.0
-        self.last_pinch_click_at = 0.0
         self.scroll_speed = tuning.scroll_speed
 
     @property
+    def pinch_rearm_required(self) -> bool:
+        return self.drag_contact.requires_open
+
+    @property
     def pointer_motion_allowed(self) -> bool:
-        return self.state.enabled and self.v_progress < 0.18 and not self.v_waiting_for_release
+        # A brief false V classification must not freeze the cursor while the
+        # user is simply moving their hand. Pause takes effect only after the
+        # full hold gesture has toggled enabled.
+        # Scrolling changes the wheel action, not permission to move the palm.
+        return self.state.enabled and not self.v_waiting_for_release
 
     def _dt(self, now: float) -> float:
         if self.last_update_at is None:
@@ -69,18 +81,44 @@ class HandController:
         self.last_update_at = now
         return dt
 
+    def _reset_pinch_hold(self):
+        self.pinch_started_at = self.pinch_contact_at = None
+
+    def _pinch_hold_ready(self, observation, now):
+        contact = observation.pinch_pressed if observation.pinch_contact is None else observation.pinch_contact
+        if not contact or not observation.pinch_available:
+            self._reset_pinch_hold()
+            return False
+        if (self.pinch_started_at is None or self.pinch_contact_at is None
+                or now-self.pinch_contact_at > TRACKING_TUNING.predicted_landmark_age):
+            self.pinch_started_at = now
+        self.pinch_contact_at = now
+        return now-self.pinch_started_at >= self.tuning.pinch_drag_hold_seconds
+
     def _reset_actions(self) -> None:
+        self.drag_contact.reset()
         self.pinch_confidence = 0.0
-        self.scroll_up_confidence = 0.0
-        self.scroll_down_confidence = 0.0
-        self.pinch_started_at = 0.0
+        self._reset_pinch_hold()
         self.pinch_release_started_at = 0.0
+        self.pinch_release_sample_at = None
         self.pinch_unavailable_since = 0.0
         self.pinch_was_pressed = False
         self.pinch_dragging = False
         self.pinch_state = PinchState.OPEN
-        self.scroll_accumulator = 0.0
+        self._stop_scroll()
+
+    def _stop_scroll(self):
         self.active_scroll_direction = None
+        self.last_scroll_sample_at = None
+        self.scroll_supported = False
+
+    @property
+    def scroll_rate(self) -> int:
+        if not self.pointer_motion_allowed or not self.scroll_supported or not self.active_scroll_direction:
+            return 0
+        speed = int(clamp(self.scroll_speed, self.tuning.scroll_speed_minimum,
+                          self.tuning.scroll_speed_maximum))
+        return -speed if self.active_scroll_direction == 'scroll_down' else speed
 
     def _update_toggle(self, v_sign: bool, dt: float) -> list[MouseCommand]:
         commands: list[MouseCommand] = []
@@ -117,7 +155,7 @@ class HandController:
         return commands
 
     def set_hand_missing(self, now: Optional[float] = None) -> list[MouseCommand]:
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else now
         self._dt(now)
         self.state.hand_visible = False
         self.state.tracking_state = TrackingState.LOST.value
@@ -140,7 +178,7 @@ class HandController:
         handedness: str,
         now: Optional[float] = None,
     ) -> list[MouseCommand]:
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else now
         self._dt(now)
         self.state.hand_visible = True
         self.state.hand_confidence = confidence
@@ -159,7 +197,7 @@ class HandController:
         handedness: str,
         now: Optional[float] = None,
     ) -> list[MouseCommand]:
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else now
         self._dt(now)
         self.state.hand_visible = True
         self.state.hand_confidence = confidence
@@ -179,7 +217,7 @@ class HandController:
         release_actions: bool = False,
         now: Optional[float] = None,
     ) -> list[MouseCommand]:
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else now
         self._dt(now)
         commands: list[MouseCommand] = []
         if release_actions:
@@ -205,7 +243,7 @@ class HandController:
         now: Optional[float] = None,
     ) -> list[MouseCommand]:
         """Keep movement active while clipped fingertips make gestures unsafe."""
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else now
         self._dt(now)
         commands: list[MouseCommand] = []
         if not self.v_waiting_for_release:
@@ -234,8 +272,9 @@ class HandController:
         now: Optional[float] = None,
         allow_new_actions: bool = True,
         pinch_available: bool = True,
+        preserve_pending: bool = False,
     ) -> list[MouseCommand]:
-        now = time.monotonic() if now is None else now
+        now = monotonic() if now is None else now
         dt = self._dt(now)
         self.state.hand_visible = True
         self.state.hand_confidence = confidence
@@ -244,9 +283,17 @@ class HandController:
         self.state.gesture_warning = False
         if not allow_new_actions:
             return self._update_toggle(False, dt)
-        commands = self._update_toggle(observation.v_sign, dt)
+        # Finish a click or drag before a transient V classification can pause
+        # control and swallow its release.
+        v_sign = (
+            observation.v_sign
+            and self.pinch_state == PinchState.OPEN
+            and not observation.pinch_pressed
+        )
+        commands = self._update_toggle(v_sign, dt)
 
-        if observation.v_sign or self.v_waiting_for_release:
+        if v_sign or self.v_waiting_for_release:
+            self._stop_scroll()
             self.state.current_gesture = "V-жест"
             self.state.gesture_detail = (
                 "Уберите жест"
@@ -261,15 +308,41 @@ class HandController:
             self.state.gesture_color = (77, 184, 255)
             return commands
 
+        if self.preserve_drag_on_finger_loss:
+            if self.drag_contact.update(observation, now, available=pinch_available,
+                                        held=self.state.mouse_pressed):
+                if self.state.mouse_pressed:
+                    commands.append(MouseCommand(CommandType.LEFT_UP))
+                    self.state.mouse_pressed = False
+                self._reset_actions()
+                self.release_feedback_until = now + .32
+                self.state.release_pulse = now
+            if self.pinch_rearm_required:
+                self._stop_scroll()
+                self.state.gesture_warning = True
+                self.state.current_gesture = 'Раскройте пальцы'
+                self.state.gesture_detail = 'Захват отпущен · раскройте пальцы для нового щипка'
+                self.state.gesture_color = (255, 177, 131)
+                return commands
+
         pinch_pressed = bool(observation.pinch_pressed)
         if not pinch_available:
+            if self.require_measured_drag_release:
+                self.pinch_release_started_at = 0.0
+                self.pinch_release_sample_at = None
+                if self.pinch_state == PinchState.RELEASING:
+                    self.pinch_state = PinchState.DRAGGING
             if self.pinch_state == PinchState.PENDING:
-                self.pinch_state = PinchState.OPEN
-                self.pinch_started_at = 0.0
+                # A refiner can briefly lose the tips across a pose transition.
+                # GestureEngine bounds that ambiguity; only a measured opening
+                # may finish the retained tap. Missing contact cannot age a drag.
+                if not preserve_pending or not observation.pinch_pressed:
+                    self.pinch_state = PinchState.OPEN
+                self._reset_pinch_hold()
             elif self.pinch_state in (PinchState.DRAGGING, PinchState.RELEASING):
                 if self.pinch_unavailable_since == 0.0:
                     self.pinch_unavailable_since = now
-                elif (
+                elif (not self.preserve_drag_on_finger_loss and
                     now - self.pinch_unavailable_since
                     >= self.tuning.pinch_visibility_grace
                 ):
@@ -278,7 +351,7 @@ class HandController:
                         self.state.mouse_pressed = False
                     self.pinch_dragging = False
                     self.pinch_state = PinchState.OPEN
-                    self.pinch_started_at = 0.0
+                    self._reset_pinch_hold()
                     self.pinch_release_started_at = 0.0
                     self.release_feedback_until = now + 0.32
                     self.state.release_pulse = now
@@ -286,53 +359,59 @@ class HandController:
             self.pinch_unavailable_since = 0.0
             if self.pinch_state == PinchState.OPEN and pinch_pressed:
                 self.pinch_state = PinchState.PENDING
-                self.pinch_started_at = now
+                self._reset_pinch_hold()
+                self._pinch_hold_ready(observation, now)
                 self.pinch_release_started_at = 0.0
             elif self.pinch_state == PinchState.PENDING:
                 if not pinch_pressed:
-                    if (
-                        self.last_pinch_click_at == 0.0
-                        or now - self.last_pinch_click_at
-                        >= self.tuning.single_click_cooldown
-                    ):
+                    if observation.pinch_released:
+                        # A confirmed open/close cycle needs no extra time gate.
                         commands.append(MouseCommand(CommandType.CLICK))
-                        self.last_pinch_click_at = now
                         self.release_feedback_until = now + 0.32
                         self.state.release_pulse = now
                     self.pinch_state = PinchState.OPEN
-                    self.pinch_started_at = 0.0
-                elif now - self.pinch_started_at >= self.tuning.pinch_drag_hold_seconds:
+                    self._reset_pinch_hold()
+                elif self._pinch_hold_ready(observation, now):
                     commands.append(MouseCommand(CommandType.LEFT_DOWN))
                     self.state.mouse_pressed = True
                     self.pinch_dragging = True
                     self.pinch_state = PinchState.DRAGGING
-            elif self.pinch_state == PinchState.DRAGGING and not pinch_pressed:
+            elif (self.pinch_state == PinchState.DRAGGING and not pinch_pressed
+                  and (not self.require_measured_drag_release or observation.pinch_released)):
                 self.pinch_state = PinchState.RELEASING
                 self.pinch_release_started_at = now
+                self.pinch_release_sample_at = now
             elif self.pinch_state == PinchState.RELEASING:
-                if pinch_pressed:
+                if pinch_pressed or (self.require_measured_drag_release and not observation.pinch_released):
                     self.pinch_state = PinchState.DRAGGING
                     self.pinch_release_started_at = 0.0
-                elif (
-                    now - self.pinch_release_started_at
-                    >= self.tuning.pinch_release_delay
-                ):
-                    if self.state.mouse_pressed:
-                        commands.append(MouseCommand(CommandType.LEFT_UP))
-                        self.state.mouse_pressed = False
-                    self.pinch_dragging = False
-                    self.pinch_state = PinchState.OPEN
-                    self.pinch_started_at = 0.0
-                    self.pinch_release_started_at = 0.0
-                    self.release_feedback_until = now + 0.32
-                    self.state.release_pulse = now
+                    self.pinch_release_sample_at = None
+                else:
+                    if (self.require_measured_drag_release and self.pinch_release_sample_at is not None
+                            and now-self.pinch_release_sample_at > TRACKING_TUNING.tracked_landmark_age):
+                        self.pinch_release_started_at = now
+                    self.pinch_release_sample_at = now
+                    if now-self.pinch_release_started_at >= self.tuning.pinch_release_delay:
+                        if self.state.mouse_pressed:
+                            commands.append(MouseCommand(CommandType.LEFT_UP))
+                            self.state.mouse_pressed = False
+                        self.pinch_dragging = False
+                        self.pinch_state = PinchState.OPEN
+                        self._reset_pinch_hold()
+                        self.pinch_release_started_at = 0.0
+                        self.pinch_release_sample_at = None
+                        self.release_feedback_until = now + 0.32
+                        self.state.release_pulse = now
 
         self.pinch_was_pressed = self.pinch_state != PinchState.OPEN
         self.pinch_confidence = 1.0 if self.pinch_was_pressed else 0.0
 
+        if self.pinch_state != PinchState.OPEN or observation.pinch_ready or pinch_pressed or now < self.release_feedback_until:
+            self._stop_scroll()
         if self.pinch_state in (PinchState.DRAGGING, PinchState.RELEASING):
             self.state.current_gesture = "Объект захвачен"
-            self.state.gesture_detail = "Разожмите пальцы, чтобы отпустить"
+            self.state.gesture_detail = ("Захват сохраняется · раскройте пальцы в кадре"
+                                         if not pinch_available else "Разожмите пальцы, чтобы отпустить")
             self.state.gesture_color = (255, 125, 71)
             return commands
         if self.pinch_state == PinchState.PENDING:
@@ -352,39 +431,13 @@ class HandController:
             return commands
 
         scroll_direction = observation.scroll_direction
-        self.scroll_up_confidence = update_confidence(
-            self.scroll_up_confidence, scroll_direction == "scroll_up", dt, 0.06, 0.12
-        )
-        self.scroll_down_confidence = update_confidence(
-            self.scroll_down_confidence, scroll_direction == "scroll_down", dt, 0.06, 0.12
-        )
-        confirmed_direction = (
-            "scroll_up"
-            if self.scroll_up_confidence >= 0.8
-            else "scroll_down"
-            if self.scroll_down_confidence >= 0.8
-            else None
-        )
-        if confirmed_direction != self.active_scroll_direction:
-            self.active_scroll_direction = confirmed_direction
-            self.scroll_accumulator = 0.0
-        if confirmed_direction:
-            speed = int(
-                clamp(
-                    self.scroll_speed,
-                    self.tuning.scroll_speed_minimum,
-                    self.tuning.scroll_speed_maximum,
-                )
-            )
-            self.scroll_accumulator += dt * speed
-            amount = int(self.scroll_accumulator + 1e-9)
-            if amount:
-                self.scroll_accumulator -= amount
-                if confirmed_direction == "scroll_down":
-                    amount *= -1
-                commands.append(MouseCommand(CommandType.SCROLL, amount))
-        else:
-            self.scroll_accumulator = 0.0
+        # GestureEngine has already confirmed direction from fresh camera
+        # samples. Smoothing it again here made scrolling slow to start.
+        confirmed_direction = scroll_direction
+        supported = bool(scroll_direction) if observation.scroll_measured is None else observation.scroll_measured
+        self.active_scroll_direction = confirmed_direction
+        self.last_scroll_sample_at = now
+        self.scroll_supported = bool(confirmed_direction and supported)
 
         if scroll_direction:
             self.state.current_gesture = "Прокрутка"

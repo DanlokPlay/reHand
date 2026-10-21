@@ -4,7 +4,10 @@ cd /d "%~dp0"
 
 echo [BUILD] Building reHand one-file EXE with Python 3.12...
 
-py -3.12 -m PyInstaller --version >nul 2>nul
+set "REHAND_PYTHON=py -3.12"
+if exist "%~dp0.venv\Scripts\python.exe" set "REHAND_PYTHON="%~dp0.venv\Scripts\python.exe""
+
+%REHAND_PYTHON% -m PyInstaller --version >nul 2>nul
 if errorlevel 1 (
   echo [ERROR] PyInstaller is not installed for Python 3.12.
   echo Install it with: py -3.12 -m pip install pyinstaller
@@ -12,7 +15,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-py -3.12 -m PyInstaller --noconfirm --clean reHand.spec
+%REHAND_PYTHON% -m PyInstaller --noconfirm --clean --distpath "%~dp0dist" --workpath "%~dp0build\pyinstaller" reHand.spec
 if errorlevel 1 (
   echo.
   echo [ERROR] Build failed with code %errorlevel%.

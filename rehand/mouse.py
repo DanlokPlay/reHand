@@ -74,61 +74,102 @@ def send_input_mouse(flags: int, x: int | None = None, y: int | None = None, dat
     return user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT)) == 1
 
 
+import threading
+
+
 class MouseController:
     """Owns mouse button state so cleanup can always be performed safely."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, timer_factory=threading.Timer) -> None:
         self.left_pressed = False
+        self._lock = threading.RLock()
+        self._timer_factory = timer_factory
+        self._click_timer = None
+        self.error = ''
+
+    def _cancel_click(self):
+        if self._click_timer is not None:
+            self._click_timer.cancel()
+            self._click_timer = None
+
+    def _finish_click(self, timer):
+        with self._lock:
+            if self._click_timer is timer:
+                if not self.left_up():
+                    self.error = 'Windows не приняла отпускание кнопки мыши'
 
     def position(self) -> tuple[int, int]:
         point = win32api.GetCursorPos()
         return int(point[0]), int(point[1])
 
+    @property
+    def double_click_seconds(self) -> float:
+        return user32.GetDoubleClickTime() / 1000
+
     def move_to(self, x: int, y: int) -> bool:
-        return send_input_mouse(0, x=x, y=y)
+        with self._lock:
+            # Keep the short button pulse at its click point; a new palm
+            # sample during it must not turn a click into a selection.
+            if self._click_timer is not None:
+                return True
+            return send_input_mouse(0, x=x, y=y)
 
     def left_down(self) -> bool:
-        if self.left_pressed:
-            return True
-        x, y = self.position()
-        if send_input_mouse(win32con.MOUSEEVENTF_LEFTDOWN, x=x, y=y):
-            self.left_pressed = True
-            return True
-        return False
+        with self._lock:
+            if self._click_timer is not None and not self.left_up():
+                return False
+            if self.left_pressed:
+                return True
+            x, y = self.position()
+            if send_input_mouse(win32con.MOUSEEVENTF_LEFTDOWN, x=x, y=y):
+                self.left_pressed = True
+                return True
+            return False
 
     def left_up(self) -> bool:
-        if not self.left_pressed:
-            return True
-        x, y = self.position()
-        if send_input_mouse(win32con.MOUSEEVENTF_LEFTUP, x=x, y=y):
-            self.left_pressed = False
-            return True
-        return False
+        with self._lock:
+            self._cancel_click()
+            if not self.left_pressed:
+                self.error = ''
+                return True
+            x, y = self.position()
+            if send_input_mouse(win32con.MOUSEEVENTF_LEFTUP, x=x, y=y):
+                self.left_pressed = False
+                self.error = ''
+                return True
+            return False
 
     def click(self) -> bool:
-        if not self.left_down():
-            return False
-        return self.left_up()
+        with self._lock:
+            if not self.left_down():
+                return False
+            # Polling applications need a measurable press. Do not sleep in
+            # the input/model workers while waiting to release it.
+            timer = self._timer_factory(.025, lambda: self._finish_click(timer))
+            timer.daemon = True
+            self._click_timer = timer
+            timer.start()
+            return True
 
     def double_click(self, interval: float = 0.02) -> bool:
-        if not self.click():
-            return False
-        time.sleep(interval)
-        return self.click()
+        with self._lock:
+            if not self.click():
+                return False
+            time.sleep(interval)
+            return self.click()
 
-    def scroll(self, steps: int) -> bool:
+    def scroll(self, steps: float) -> bool:
         if steps == 0:
             return False
-        x, y = self.position()
-        return send_input_mouse(
-            win32con.MOUSEEVENTF_WHEEL,
-            x=x,
-            y=y,
-            data=int(steps * win32con.WHEEL_DELTA),
-        )
+        with self._lock:
+            x, y = self.position()
+            return send_input_mouse(
+                win32con.MOUSEEVENTF_WHEEL,
+                x=x,
+                y=y,
+                data=round(steps * win32con.WHEEL_DELTA),
+            )
 
-    def release_all(self) -> None:
-        try:
-            self.left_up()
-        finally:
-            self.left_pressed = False
+    def release_all(self) -> bool:
+        with self._lock:
+            return self.left_up()

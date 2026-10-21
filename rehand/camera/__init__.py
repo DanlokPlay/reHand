@@ -30,7 +30,9 @@ from .selection import (
     ordered_camera_devices,
     resolution_options,
     resolution_order_for_device,
+    verified_resolution_options,
 )
+from .scrcpy import ScrcpyCameraService, is_scrcpy_available
 
 __all__ = [
     "AsyncCameraLoader",
@@ -58,5 +60,6 @@ __all__ = [
     "rank_camera_candidates",
     "resolution_options",
     "resolution_order_for_device",
+    "verified_resolution_options",
     "virtual_stream_is_stalled",
 ]

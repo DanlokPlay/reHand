@@ -25,7 +25,7 @@ def camera_backend_order(profile: CameraProfile | None = None) -> tuple[int, ...
     order: list[int] = []
     if profile and profile.measured_fps >= CAMERA_MINIMUM_FPS:
         order.append(profile.backend)
-    for backend in (cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY):
+    for backend in (cv2.CAP_MSMF, cv2.CAP_DSHOW):
         if backend not in order:
             order.append(backend)
     return tuple(order)

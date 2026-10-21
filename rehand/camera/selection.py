@@ -68,6 +68,19 @@ def resolution_options(
     return tuple(values)
 
 
+def verified_resolution_options(
+    formats: tuple[CameraFormat, ...] | list[CameraFormat],
+) -> tuple[CameraFormat, ...]:
+    """Only tested modes are selectable; sort them by increasing image size."""
+    unique: dict[tuple[int, int], CameraFormat] = {}
+    for item in formats:
+        if item.width > 0 and item.height > 0:
+            key = (item.width, item.height)
+            if key not in unique or item.fps > unique[key].fps:
+                unique[key] = item
+    return tuple(sorted(unique.values(), key=lambda item: (item.pixels, item.width, item.height)))
+
+
 def resolution_order_for_device(
     device: CameraDevice,
     profile: CameraProfile | None,

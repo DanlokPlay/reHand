@@ -1,4 +1,5 @@
 from rehand.hand.controller import CommandType, HandController
+from rehand.hand.gesture_engine import GestureEngine
 from rehand.hand.gestures import GestureObservation
 
 
@@ -29,6 +30,15 @@ def test_v_switches_after_four_tenths_of_a_second():
     assert controller.state.enabled
     feed(controller, 0.40, 0.41, 0.01, True)
     assert not controller.state.enabled
+
+
+def test_short_v_detection_does_not_interrupt_pointer_motion():
+    controller = HandController()
+
+    feed(controller, 0.0, 0.20, 0.05, True)
+
+    assert controller.state.enabled
+    assert controller.pointer_motion_allowed
 
 
 def test_pausing_releases_pressed_mouse():
@@ -73,6 +83,18 @@ def test_short_pinch_emits_click_without_mouse_down():
     assert not controller.state.mouse_pressed
 
 
+def test_pinch_at_15_fps_can_be_clicked_before_drag_threshold():
+    controller = HandController()
+    commands = []
+    for index in range(5):
+        commands.extend(controller.update(
+            GestureObservation(pinch_pressed=True), now=1.0 + index / 15,
+        ))
+    commands.extend(controller.update(GestureObservation(), now=1.0 + 5 / 15))
+
+    assert [command.type for command in commands] == [CommandType.CLICK]
+
+
 def test_deep_pinch_does_not_start_drag_before_hold_time():
     controller = HandController()
 
@@ -112,26 +134,76 @@ def test_two_short_pinches_emit_two_clicks():
     assert [command.type for command in commands] == [CommandType.CLICK, CommandType.CLICK]
 
 
-def _scroll_amount(step):
+def test_two_quick_pinches_can_form_a_double_click():
+    controller = HandController()
+    commands = []
+    for now, pressed in ((1.0, True), (1.07, False), (1.15, True), (1.23, False)):
+        commands.extend(controller.update(GestureObservation(pinch_pressed=pressed), now=now))
+    assert [command.type for command in commands] == [CommandType.CLICK, CommandType.CLICK]
+
+
+def test_v_classification_cannot_swallow_a_pending_click_release():
+    controller = HandController()
+    controller.update(GestureObservation(pinch_pressed=True), now=1.0)
+    commands = controller.update(GestureObservation(v_sign=True), now=1.08)
+    assert [command.type for command in commands] == [CommandType.CLICK]
+    assert controller.state.enabled
+
+
+def test_short_deep_pinch_clicks_at_16_5_fps_for_any_sample_phase():
+    step = 1 / 16.5
+    for phase_index in range(30):
+        controller = HandController()
+        engine = GestureEngine()
+        commands = []
+        phase = step * phase_index / 30
+        for index in range(9):
+            now = phase + index * step
+            closed = now < 0.08
+            raw = GestureObservation(
+                pinch_pressed=closed,
+                pinch_deep=closed,
+                pinch_released=not closed,
+            )
+            commands.extend(controller.update(engine.update(raw, now), now=now))
+        assert [command.type for command in commands] == [CommandType.CLICK]
+
+
+def test_two_short_deep_pinches_are_not_blocked_at_16_5_fps():
+    step = 1 / 16.5
+    for phase_index in range(30):
+        controller = HandController()
+        engine = GestureEngine()
+        commands = []
+        phase = step * phase_index / 30
+        for index in range(11):
+            now = phase + index * step
+            closed = now < 0.08 or 0.17 <= now < 0.25
+            raw = GestureObservation(
+                pinch_pressed=closed,
+                pinch_deep=closed,
+                pinch_released=not closed,
+            )
+            commands.extend(controller.update(engine.update(raw, now), now=now))
+        assert [command.type for command in commands] == [CommandType.CLICK, CommandType.CLICK]
+
+
+def _scroll_rates(step):
     controller = HandController()
     controller.scroll_speed = 5
-    controller.scroll_up_confidence = 1.0
     controller.last_update_at = 0.0
-    commands = []
+    rates = []
     now = step
     while now <= 1.0 + 1e-9:
-        commands.extend(
-            controller.update(
-                GestureObservation(scroll_direction="scroll_up"), now=now
-            )
-        )
+        assert controller.update(GestureObservation(scroll_direction="scroll_up"), now=now) == []
+        rates.append(controller.scroll_rate)
         now += step
-    return sum(command.amount for command in commands if command.type == CommandType.SCROLL)
+    return set(rates)
 
 
 def test_scroll_speed_is_steps_per_second_and_does_not_depend_on_fps():
-    assert _scroll_amount(0.02) == 5
-    assert _scroll_amount(0.05) == 5
+    assert _scroll_rates(0.02) == {5}
+    assert _scroll_rates(0.05) == {5}
 
 
 def test_edge_warning_releases_drag_without_disabling_control():

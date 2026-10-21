@@ -1,15 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
-
-
-class AppMode(str, Enum):
-    HAND = "hand"
-    HEATMAP = "heatmap"
-    CURSOR = "cursor"
-
 
 class StartupStage(str, Enum):
     STARTING = "Запуск приложения"
@@ -58,29 +49,3 @@ class HandControlState:
     cursor_y: int = 0
     flow_quality: float = 0.0
     release_pulse: float = 0.0
-
-
-@dataclass
-class DashboardState:
-    mode: AppMode = AppMode.HAND
-    camera: CameraStatus = field(default_factory=CameraStatus)
-    hand: HandControlState = field(default_factory=HandControlState)
-    inverse: bool = True
-    show_landmarks: bool = True
-    scroll_speed: int = 5
-    processing_fps: float = 0.0
-    latency_ms: float = 0.0
-    camera_fps: float = 0.0
-    source_fps: float = 0.0
-    cursor_fps: float = 0.0
-    landmark_fps: float = 0.0
-    frame_age_ms: float = 0.0
-    screen_width: int = 0
-    screen_height: int = 0
-    camera_panel_open: bool = False
-    camera_devices: tuple[object, ...] = field(default_factory=tuple)
-    selected_camera_id: str = ""
-    camera_picker_device_id: str = ""
-    camera_resolutions: tuple[object, ...] = field(default_factory=tuple)
-    camera_switching: bool = False
-    camera_message: str = ""

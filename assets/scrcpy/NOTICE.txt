@@ -1,0 +1,8 @@
+Official scrcpy 4.1 Windows runtime.
+Source: https://github.com/Genymobile/scrcpy/tree/v4.1
+Apache 2.0 license: LICENSE.txt.
+Third-party dependencies and their source/build information: https://github.com/Genymobile/scrcpy/blob/v4.1/doc/windows.md
+FFmpeg: https://ffmpeg.org/legal.html and https://github.com/Genymobile/scrcpy-deps
+Android platform-tools: https://developer.android.com/tools/releases/platform-tools
+SDL: https://libsdl.org/license.php
+libusb: https://libusb.info/

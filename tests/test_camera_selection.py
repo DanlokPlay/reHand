@@ -1,6 +1,7 @@
 import json
 
 import cv2
+import numpy as np
 
 from rehand.camera import (
     CameraDevice,
@@ -11,6 +12,7 @@ from rehand.camera import (
     ordered_camera_devices,
     resolution_options,
     resolution_order_for_device,
+    verified_resolution_options,
 )
 from rehand.camera.capture import CameraProbe
 from rehand.config import CAMERA_TARGET_FPS
@@ -77,6 +79,21 @@ def test_declared_resolution_is_added_once():
     assert pairs[0] == (1280, 720)
     assert pairs.count((1280, 720)) == 1
     assert pairs.count((1920, 1080)) == 1
+
+
+def test_only_verified_resolutions_are_sorted_for_picker():
+    options = verified_resolution_options([
+        CameraFormat(1920, 1080, 15),
+        CameraFormat(640, 480, 30),
+        CameraFormat(1920, 1080, 30),
+        CameraFormat(1280, 720, 30),
+    ])
+    assert [(item.width, item.height) for item in options] == [
+        (640, 480), (1280, 720), (1920, 1080),
+    ]
+    assert options[-1].fps == 30
+
+
 
 
 def test_saved_profile_loads_independently_of_current_camera(tmp_path):
