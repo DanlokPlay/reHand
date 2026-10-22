@@ -1,0 +1,10 @@
+{
+  "strict_weight_keys": 904,
+  "checkpoint_hash_verified": true,
+  "upstream_revision_verified": true,
+  "input_matches_official_demo_exactly": true,
+  "affine_roundtrip": true,
+  "mirror_roundtrip_2d_and_3d": true,
+  "camera_used": false,
+  "os_input_used": false
+}

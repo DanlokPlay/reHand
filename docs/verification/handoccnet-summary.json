@@ -1,0 +1,66 @@
+{
+  "protocol": "known recorded crop, no camera, no OS input, FP32 batch 1, serial models",
+  "limitations": [
+    "Already inspected data; no independent test labels or calibrated 3D ground truth.",
+    "IMAGE MediaPipe includes detection every frame; not live VIDEO tracking latency.",
+    "MP uses original frame size with black outside saved crop; recorded MP is actual live baseline.",
+    "Recorded crop has missing surrounding pixels; no full-frame search evaluation.",
+    "Left/right mirror variants retained separately, never best-of-frame selected.",
+    "No live click or release accuracy measured."
+  ],
+  "upstream_commit": "65ba997c9ce88947f70453fa0ac6c1e7d052660f",
+  "checkpoint_source": "https://github.com/hongsukchoi/HandNeRF_RELEASE#quick-demo",
+  "checkpoint_sha256": "f2b4404ddec67d9ba1171c413e3cc7b6597efa061948da761a0b32874419a8cf",
+  "python": "3.12.10",
+  "torch": "2.7.1+cu126",
+  "cuda": "12.6",
+  "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+  "mediapipe_version": "1.0.1",
+  "load_seconds": 9.229327900000499,
+  "parameter_count": 39319352,
+  "strict_weight_keys": 904,
+  "warmups_handoccnet": 20,
+  "images": 512,
+  "stride": 1,
+  "peak_torch_allocated_mb": 718.79541015625,
+  "peak_torch_reserved_mb": 794.0,
+  "handoccnet": {
+    "model_ms": {
+      "n": 512,
+      "median_ms": 35.35149999970599,
+      "p95_ms": 53.06075499929648,
+      "min_ms": 29.852899999241345
+    },
+    "prepare_ms": {
+      "n": 512,
+      "median_ms": 2.0075000002179877,
+      "p95_ms": 3.24589000092601,
+      "min_ms": 1.4233999991120072
+    },
+    "total_ms": {
+      "n": 512,
+      "median_ms": 37.995349999619066,
+      "p95_ms": 55.55897999984154,
+      "min_ms": 32.07780000047933
+    }
+  },
+  "handoccnet_flip": {
+    "n": 512,
+    "median_ms": 37.03084999960993,
+    "p95_ms": 44.60443500001929,
+    "min_ms": 31.55279999919003
+  },
+  "rtmpose": {
+    "n": 512,
+    "median_ms": 27.44804999929329,
+    "p95_ms": 33.59813999877588,
+    "min_ms": 25.29529999992519
+  },
+  "mediapipe": {
+    "n": 512,
+    "median_ms": 31.95770000002085,
+    "p95_ms": 35.50533500101665,
+    "min_ms": 17.666099998677964
+  },
+  "mediapipe_missing": 153
+}
