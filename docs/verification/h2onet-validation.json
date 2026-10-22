@@ -1,0 +1,13 @@
+{
+  "strict_weight_keys": 1052,
+  "rotation_matches_pytorch3d_exactly": true,
+  "input_matches_official_transform_exactly": true,
+  "affine_roundtrip": true,
+  "causal_context_and_missing_history": true,
+  "mirror_2d_3d_roundtrip": true,
+  "current_2d_max_difference_pixels": 0.0,
+  "temporal_mesh_difference_rms_mm": 0.07664865581356722,
+  "temporal_check_has_valid_history": true,
+  "camera_used": false,
+  "os_input_used": false
+}

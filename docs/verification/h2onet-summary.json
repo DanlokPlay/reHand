@@ -1,0 +1,66 @@
+{
+  "upstream_commit": "aee644e0eb6722e82bcbf62c0ce3cc4f31503826",
+  "checkpoint_sha256": "fd174165a1b8e197653c25ec69854f5f878d80cbdaceb1af32d60a2317f6d9b9",
+  "checkpoint_source": "https://github.com/hxwork/H2ONet_Pytorch#testing",
+  "protocol": "FP32, current+two past frames, known MP-derived crop, CUDA sync, no live input",
+  "python": "3.12.10",
+  "torch": "2.7.1+cu126",
+  "cuda": "12.6",
+  "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+  "parameter_count": 30486399,
+  "weight_keys": 1052,
+  "load_seconds": 5.078324000000066,
+  "input_size": [
+    128,
+    128
+  ],
+  "frame_range": [
+    5,
+    10
+  ],
+  "images": 512,
+  "stride": 1,
+  "valid_context": 469,
+  "warmup_context": 14,
+  "stale_context": 29,
+  "warmups_per_recording": 20,
+  "h2onet": {
+    "model_ms": {
+      "n": 512,
+      "median_ms": 47.680700000455545,
+      "p95_ms": 59.94458000031955,
+      "min_ms": 37.53019999930984
+    },
+    "prepare_ms": {
+      "n": 512,
+      "median_ms": 4.2504499997448875,
+      "p95_ms": 7.073189999300666,
+      "min_ms": 2.184099999794853
+    },
+    "total_ms": {
+      "n": 512,
+      "median_ms": 52.94980000053329,
+      "p95_ms": 65.70965499931845,
+      "min_ms": 41.57180000038352
+    }
+  },
+  "h2onet_flip": {
+    "n": 512,
+    "median_ms": 55.06179999974847,
+    "p95_ms": 68.46870500039586,
+    "min_ms": 43.47849999976461
+  },
+  "peak_torch_allocated_mb": 209.73291015625,
+  "peak_torch_reserved_mb": 232.0,
+  "negative_projection_scales": 36,
+  "limitations": [
+    "Previously inspected data; no independent 3D, angle, or complete contact labels.",
+    "Only saved crops exist; frames with lost MP detection may not have images.",
+    "Missing context: latest available earlier frame; warmup/stale explicitly marked.",
+    "2D head is single-frame; 3D temporal result is shown as a separately fitted diagnostic projection.",
+    "3D projection uses this model palm anchors only; no MP joint alignment.",
+    "Native and mirror outputs retained separately; no best-of-frame selection.",
+    "Baseline model predictions reused from prior run on the identical images; timings are not a simultaneous benchmark.",
+    "No measured live clicks, drag releases, camera-to-screen latency, or reacquisition accuracy."
+  ]
+}
