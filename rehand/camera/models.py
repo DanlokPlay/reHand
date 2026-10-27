@@ -43,6 +43,10 @@ class CameraDevice:
         return self.id.startswith("virtual:")
 
     @property
+    def legacy_id(self) -> str:
+        return self.id.rsplit('@', 1)[0] if self.id.startswith('usb:') else self.id
+
+    @property
     def available_sources(self) -> tuple[CameraSource, ...]:
         if self.sources:
             return self.sources

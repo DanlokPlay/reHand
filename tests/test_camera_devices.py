@@ -2,6 +2,7 @@ import cv2
 
 from rehand.camera import CameraDevice, CameraSource
 from rehand.camera.devices import _device_id, _merge_camera_devices
+from rehand.camera.selection import resolve_camera_device
 
 
 def test_usb_device_id_is_stable_across_windows_backends():
@@ -9,6 +10,23 @@ def test_usb_device_id_is_stable_across_windows_backends():
     dshow = _device_id("dshow-path", cv2.CAP_DSHOW, 2, "Phone", 0x1234, 0x5678)
 
     assert msmf == dshow == "usb:1234:5678:phone"
+
+
+def test_two_identical_usb_webcams_remain_distinct_across_backend_merging():
+    devices = []
+    for instance in ('camera-one', 'camera-two'):
+        for backend, category in ((cv2.CAP_MSMF, 'msmf'), (cv2.CAP_DSHOW, 'dshow')):
+            path = rf'\\?\usb#vid_1234&pid_5678#{instance}#{{{category}}}\global'
+            identity = _device_id(path, backend, len(devices), 'USB Camera', 0x1234, 0x5678)
+            devices.append(CameraDevice(identity, len(devices), backend, 'USB Camera', path,
+                                        sources=(CameraSource(len(devices), backend, path),)))
+    merged = _merge_camera_devices(devices)
+    assert len(merged) == 2
+    assert all(len(device.available_sources) == 2 for device in merged)
+    assert merged[0].id != merged[1].id
+    assert resolve_camera_device(merged, 'usb:1234:5678:usb camera') is None
+    assert resolve_camera_device(merged[:1], 'usb:1234:5678:usb camera') == merged[0]
+    assert resolve_camera_device(merged, merged[1].id) == merged[1]
 
 
 def test_virtual_camera_without_usb_ids_keeps_backend_identity():

@@ -160,7 +160,7 @@ def test_mode_reaches_pipeline_snapshot_and_excludes_the_old_trained_profile(tmp
         service.wait_closed(3)
 
 
-@pytest.mark.parametrize('arguments,expected',[([],False),(['--visible-contact'],True)])
+@pytest.mark.parametrize('arguments,expected',[([],True),(['--visible-contact'],True)])
 def test_launcher_flag_selects_the_mode_before_any_camera_starts(monkeypatch,arguments,expected):
     from PySide6.QtWidgets import QApplication
     import rehand.app as module

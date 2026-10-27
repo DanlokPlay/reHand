@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import replace
+import hashlib
 
 import cv2
 
@@ -47,12 +48,20 @@ def _device_id(
     vid: int | None = None,
     pid: int | None = None,
 ) -> str:
-    if vid is not None and pid is not None:
-        return f"usb:{int(vid):04x}:{int(pid):04x}:{name.strip().lower()}"
     if _looks_virtual(path, name):
         return _virtual_device_id(path, name)
+    if vid is not None and pid is not None:
+        legacy = f"usb:{int(vid):04x}:{int(pid):04x}:{name.strip().lower()}"
+        normalized = (path or '').strip().lower()
+        if 'usb#' in normalized:
+            # The instance distinguishes two identical cameras; backend-specific
+            # category GUIDs after it do not identify a different device.
+            instance = normalized.split('#{', 1)[0]
+            suffix = hashlib.sha256(instance.encode('utf-8')).hexdigest()[:16]
+            return f'{legacy}@{suffix}'
+        return legacy
     normalized = (path or "").strip().lower()
-    return normalized or f"opencv:{backend}:{index}"
+    return normalized.split('#{', 1)[0] or f"opencv:{backend}:{index}"
 
 
 def _enumerate_with_provider(backend: int) -> list[CameraDevice]:

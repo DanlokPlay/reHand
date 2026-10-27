@@ -1,0 +1,426 @@
+{
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+    "processor": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "logical_cores": 16,
+    "ram_gib": 63.71630096435547,
+    "mediapipe": "1.0.1",
+    "opencv": "4.11.0",
+    "numpy": "1.26.4",
+    "processor_name": "12th Gen Intel Core i5-12500H",
+    "gpu_name": "NVIDIA GeForce RTX 3060 Laptop GPU",
+    "gpu_driver": "621.01",
+    "gpu_memory_mib": 6144,
+    "worker_python": "3.9.25",
+    "torch": "2.1.0+cu121",
+    "cuda_runtime": "12.1",
+    "hamer_source_commit": "3a01849f4148352e9260b69bf28b65d1671a4905"
+  },
+  "repetitions": 3,
+  "excluded_preflight_packets": {
+    "mediapipe": 12,
+    "hamer": 12
+  },
+  "measured_source_sha256": {
+    "tools/benchmark_models.py": "425c6d86c0f5e9b68cd9e18f2457a1d7d89dd2b84da809a831d6e1b397f16490",
+    "tools/hamer_inference.py": "6fe5a596e999ebb9fe55ba1fed43cf90e583a04e2f67f435e5d2a5ada46be3e7",
+    "tools/hamer_model_loader.py": "b4f75537636513f62bc1dd0d3ddd38a24abda55dd211f79f7fc6eb675c776212",
+    "tools/hamer_live_adapter.py": "a69292de676281900dcdceb2d731f88186b27d5e8e8d8809726882baf2db4bf7",
+    "tools/hamer_transport.py": "8e84fe6ac00a6bc2860c1da62d26f9d1c38973c9913d3dc467d9fcbb573b8d3f",
+    "rehand/hand/landmarker.py": "aee0b6bc247e14c4a5f761c2f46f12f0ea970b672f4cc9a6465de03bc6a28576",
+    "rehand/hand/simple_pipeline.py": "c243acdd3f6cc90c1b4f1707a388b19cc2478f744a5c7afe9f6e86ab6710aecd",
+    "rehand/hand/gestures.py": "88d0a7538dd895e4b4b4fcd85146bb59c997ea428dcb427099d4231f8e2fab76",
+    "rehand/hand/runtime.py": "dca4d866554e7f421bac876736c3b7143158d4ab8d3cc12494f880d96034c54e",
+    "rehand/evaluation/metrics.py": "2dec6d354179826d71633351557f4ead58acd0a1a94251e09e54b6b2ca083de6",
+    "rehand/evaluation/resources.py": "96aa59fa7d7501b5368cbf56bd6cbd0090d01ec1a7e84241de0f187ff574e818"
+  },
+  "input_sha256": {
+    "config": "b8e553b06106d4e2e95a719a702dc6f73a04e270de72068a415232e8a51fa185",
+    "frames": "a17a433f8867b3c40fed37949ae9d80a759d98ac979a3dc77dd19f8f14137499",
+    "user_session": "866bbc0ad22f7cf0c99c0ae2d3363f95843bc9925d394b91c15d51e0ca67f1b7",
+    "pose_labels": "ecef9c4a353eb204469d8568a398adacab0687298436b0c6cc14f9fdbdaf4e4f"
+  },
+  "performance": [
+    {
+      "backend": "mediapipe",
+      "camera": "webcam",
+      "clips": 6,
+      "results": 699,
+      "hand_results": 699,
+      "source_seconds": 23.03660700000004,
+      "source_frames": 699,
+      "results_per_second": 30.343010149020593,
+      "per_run_results_per_second": [
+        30.343010149020593,
+        30.343010149020593,
+        30.343010149020593
+      ],
+      "age_ms": {
+        "n": 699,
+        "median": 17.528399999719113,
+        "p95": 23.347310000735888,
+        "maximum": 37.4656000003597
+      },
+      "fresh_result_fraction": 1.0,
+      "fresh_hand_time_fraction": 0.9931363373086866,
+      "longest_without_fresh_hand_ms": 37.4656000003597,
+      "no_hand_results": 0,
+      "cpu_percent_one_core": 54.408453265023624,
+      "reacquisition_seconds": {
+        "n": 6,
+        "median": 0.025943699999970704,
+        "p95": 0.035769900000104826,
+        "maximum": 0.03598820000024716
+      },
+      "tree_rss_mib": {
+        "n": 99,
+        "median": 487.03515625,
+        "p95": 488.69921875,
+        "maximum": 489.66796875
+      },
+      "device_vram_mib": {
+        "n": 99,
+        "median": 946.25,
+        "p95": 946.25,
+        "maximum": 946.25
+      }
+    },
+    {
+      "backend": "mediapipe",
+      "camera": "phone",
+      "clips": 6,
+      "results": 862,
+      "hand_results": 862,
+      "source_seconds": 15.408887999999983,
+      "source_frames": 900,
+      "results_per_second": 55.941739598600556,
+      "per_run_results_per_second": [
+        56.266227647316335,
+        55.68214915962793,
+        55.8768419888574
+      ],
+      "age_ms": {
+        "n": 862,
+        "median": 19.302600000173697,
+        "p95": 28.741340000442506,
+        "maximum": 43.185100000300736
+      },
+      "fresh_result_fraction": 1.0,
+      "fresh_hand_time_fraction": 0.9894804543974607,
+      "longest_without_fresh_hand_ms": 43.185100000300736,
+      "no_hand_results": 0,
+      "cpu_percent_one_core": 90.92501321194392,
+      "reacquisition_seconds": {
+        "n": 6,
+        "median": 0.016998949999560864,
+        "p95": 0.018577899999854708,
+        "maximum": 0.018790899999657995
+      },
+      "tree_rss_mib": {
+        "n": 69,
+        "median": 576.9296875,
+        "p95": 579.8765625,
+        "maximum": 580.81640625
+      },
+      "device_vram_mib": {
+        "n": 69,
+        "median": 946.25,
+        "p95": 946.25,
+        "maximum": 946.25
+      }
+    },
+    {
+      "backend": "hamer",
+      "camera": "webcam",
+      "clips": 6,
+      "results": 585,
+      "hand_results": 585,
+      "source_seconds": 23.03660700000004,
+      "source_frames": 699,
+      "results_per_second": 25.394364716991483,
+      "per_run_results_per_second": [
+        25.52459222836067,
+        25.264137205622294,
+        25.394364716991483
+      ],
+      "age_ms": {
+        "n": 585,
+        "median": 55.62080000072456,
+        "p95": 74.77352000059908,
+        "maximum": 141.6893000005075
+      },
+      "fresh_result_fraction": 0.9914529914529915,
+      "fresh_hand_time_fraction": 0.7753471507271131,
+      "longest_without_fresh_hand_ms": 263.41620000039256,
+      "no_hand_results": 0,
+      "cpu_percent_one_core": 100.64366297317942,
+      "reacquisition_seconds": {
+        "n": 6,
+        "median": 3.891910999999709,
+        "p95": 7.745146525000109,
+        "maximum": 7.750584700000218
+      },
+      "tree_rss_mib": {
+        "n": 96,
+        "median": 2173.541015625,
+        "p95": 2210.8984375,
+        "maximum": 2210.91796875
+      },
+      "device_vram_mib": {
+        "n": 96,
+        "median": 2844.92578125,
+        "p95": 2844.92578125,
+        "maximum": 2844.92578125
+      }
+    },
+    {
+      "backend": "hamer",
+      "camera": "phone",
+      "clips": 6,
+      "results": 381,
+      "hand_results": 381,
+      "source_seconds": 15.408887999999983,
+      "source_frames": 900,
+      "results_per_second": 24.725989312142474,
+      "per_run_results_per_second": [
+        24.531296482913007,
+        24.531296482913007,
+        25.11537497060141
+      ],
+      "age_ms": {
+        "n": 381,
+        "median": 51.94030000075145,
+        "p95": 70.49520000055054,
+        "maximum": 87.20880000055331
+      },
+      "fresh_result_fraction": 1.0,
+      "fresh_hand_time_fraction": 0.8059701387865135,
+      "longest_without_fresh_hand_ms": 56.72410000079253,
+      "no_hand_results": 0,
+      "cpu_percent_one_core": 101.3189222803089,
+      "reacquisition_seconds": {
+        "n": 6,
+        "median": 0.20161955000003218,
+        "p95": 0.2096220749999702,
+        "maximum": 0.20979179999994813
+      },
+      "tree_rss_mib": {
+        "n": 68,
+        "median": 2268.150390625,
+        "p95": 2300.6298828125,
+        "maximum": 2302.2109375
+      },
+      "device_vram_mib": {
+        "n": 68,
+        "median": 2844.92578125,
+        "p95": 2844.92578125,
+        "maximum": 2844.92578125
+      }
+    }
+  ],
+  "resources": {
+    "mediapipe": {
+      "model_constructor_seconds": {
+        "n": 3,
+        "median": 7.325124399999368,
+        "p95": 7.343893540000499,
+        "maximum": 7.345979000000625
+      },
+      "ready_tree_rss_mib": {
+        "n": 3,
+        "median": 163.66015625,
+        "p95": 163.934375,
+        "maximum": 163.96484375
+      },
+      "ready_device_vram_mib": {
+        "n": 3,
+        "median": 946.25,
+        "p95": 946.25,
+        "maximum": 946.25
+      },
+      "before_init_device_vram_mib": {
+        "n": 3,
+        "median": 946.25,
+        "p95": 946.25,
+        "maximum": 946.25
+      }
+    },
+    "hamer": {
+      "model_constructor_seconds": {
+        "n": 3,
+        "median": 10.948114099999657,
+        "p95": 10.953650900000412,
+        "maximum": 10.954266100000495
+      },
+      "ready_tree_rss_mib": {
+        "n": 3,
+        "median": 1842.140625,
+        "p95": 1870.6734375,
+        "maximum": 1873.84375
+      },
+      "ready_device_vram_mib": {
+        "n": 3,
+        "median": 2844.92578125,
+        "p95": 2844.92578125,
+        "maximum": 2844.92578125
+      },
+      "before_init_device_vram_mib": {
+        "n": 3,
+        "median": 946.25,
+        "p95": 946.25,
+        "maximum": 946.25
+      }
+    }
+  },
+  "accuracy": {
+    "mediapipe": {
+      "contact": {
+        "frames": 66,
+        "excluded_ambiguous_truth": 1,
+        "correct": 47,
+        "accuracy_all": 0.7121212121212122,
+        "recall": {
+          "open": 0.6764705882352942,
+          "closed": 0.75
+        },
+        "decision_coverage": 0.7575757575757576,
+        "confusion_rows_expected": {
+          "open": {
+            "open": 23,
+            "closed": 0,
+            "uncertain": 4,
+            "unavailable": 7
+          },
+          "closed": {
+            "open": 3,
+            "closed": 24,
+            "uncertain": 2,
+            "unavailable": 3
+          }
+        },
+        "columns": [
+          "open",
+          "closed",
+          "uncertain",
+          "unavailable"
+        ],
+        "physical_temporal_click_accuracy": false
+      },
+      "pose_by_camera": {
+        "phone": {
+          "frames": 56,
+          "detected_frames": 56,
+          "visible_joints": 1056,
+          "detected_visible_joints": 1056,
+          "epe_detected_px": 9.210026460138197,
+          "tip_4_8_epe_detected_px": 12.060552758088773,
+          "manually_moved_epe_detected_px": 27.829413409789346,
+          "manually_moved_observations": 5,
+          "nme_detected_roi": 0.020495478224253738,
+          "pck_05_all": 0.9119318181818182,
+          "pck_10_all": 0.9715909090909091,
+          "missing_joints_count_as_pck_failures": true
+        },
+        "webcam": {
+          "frames": 41,
+          "detected_frames": 40,
+          "visible_joints": 773,
+          "detected_visible_joints": 758,
+          "epe_detected_px": 11.922877204531654,
+          "tip_4_8_epe_detected_px": 20.859537562096882,
+          "manually_moved_epe_detected_px": 25.458081340510375,
+          "manually_moved_observations": 18,
+          "nme_detected_roi": 0.03926863769724447,
+          "pck_05_all": 0.8098318240620958,
+          "pck_10_all": 0.9353169469598965,
+          "missing_joints_count_as_pck_failures": true
+        }
+      },
+      "pose_provenance": "assistant_visual; incomplete corrections; not independent expert ground truth",
+      "detector_mode": "IMAGE"
+    },
+    "hamer": {
+      "contact": {
+        "frames": 66,
+        "excluded_ambiguous_truth": 1,
+        "correct": 50,
+        "accuracy_all": 0.7575757575757576,
+        "recall": {
+          "open": 0.6176470588235294,
+          "closed": 0.90625
+        },
+        "decision_coverage": 0.7575757575757576,
+        "confusion_rows_expected": {
+          "open": {
+            "open": 21,
+            "closed": 0,
+            "uncertain": 6,
+            "unavailable": 7
+          },
+          "closed": {
+            "open": 0,
+            "closed": 29,
+            "uncertain": 0,
+            "unavailable": 3
+          }
+        },
+        "columns": [
+          "open",
+          "closed",
+          "uncertain",
+          "unavailable"
+        ],
+        "physical_temporal_click_accuracy": false
+      },
+      "pose_by_camera": {
+        "phone": {
+          "frames": 56,
+          "detected_frames": 56,
+          "visible_joints": 1056,
+          "detected_visible_joints": 1056,
+          "epe_detected_px": 17.300760063136973,
+          "tip_4_8_epe_detected_px": 19.56040335129487,
+          "manually_moved_epe_detected_px": 12.589812763239404,
+          "manually_moved_observations": 5,
+          "nme_detected_roi": 0.03657245680301495,
+          "pck_05_all": 0.7679924242424242,
+          "pck_10_all": 0.9678030303030303,
+          "missing_joints_count_as_pck_failures": true
+        },
+        "webcam": {
+          "frames": 41,
+          "detected_frames": 40,
+          "visible_joints": 773,
+          "detected_visible_joints": 758,
+          "epe_detected_px": 12.869475633146667,
+          "tip_4_8_epe_detected_px": 19.706446925150747,
+          "manually_moved_epe_detected_px": 11.896273465971605,
+          "manually_moved_observations": 18,
+          "nme_detected_roi": 0.03616736670714747,
+          "pck_05_all": 0.7839586028460543,
+          "pck_10_all": 0.944372574385511,
+          "missing_joints_count_as_pck_failures": true
+        }
+      },
+      "pose_provenance": "assistant_visual; incomplete corrections; not independent expert ground truth",
+      "detector_mode": "IMAGE"
+    }
+  },
+  "assets_sha256": {
+    "hamer_weights": "e5cc06f294d88a92dee24e603480aab04de532b49f0e08200804ee7d90e16f53",
+    "mediapipe": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+  },
+  "evaluated_source_sha256": {
+    "tools\\benchmark_models.py": "8f44e37442ee03154ddb148de2ffb54245f4b0775d42fe8297c869577b48daba",
+    "tools\\hamer_inference.py": "6fe5a596e999ebb9fe55ba1fed43cf90e583a04e2f67f435e5d2a5ada46be3e7",
+    "tools\\hamer_live_adapter.py": "a69292de676281900dcdceb2d731f88186b27d5e8e8d8809726882baf2db4bf7",
+    "tools\\hamer_model_loader.py": "b4f75537636513f62bc1dd0d3ddd38a24abda55dd211f79f7fc6eb675c776212",
+    "tools\\hamer_transport.py": "8e84fe6ac00a6bc2860c1da62d26f9d1c38973c9913d3dc467d9fcbb573b8d3f",
+    "rehand\\hand\\landmarker.py": "aee0b6bc247e14c4a5f761c2f46f12f0ea970b672f4cc9a6465de03bc6a28576",
+    "rehand\\hand\\simple_pipeline.py": "c243acdd3f6cc90c1b4f1707a388b19cc2478f744a5c7afe9f6e86ab6710aecd",
+    "rehand\\hand\\gestures.py": "88d0a7538dd895e4b4b4fcd85146bb59c997ea428dcb427099d4231f8e2fab76",
+    "rehand\\hand\\runtime.py": "dca4d866554e7f421bac876736c3b7143158d4ab8d3cc12494f880d96034c54e",
+    "rehand\\evaluation\\metrics.py": "61cc1c7385ceaae33e8a8d27d9ab6442eaf777f8c9bbafbf81a2a778295fe6ee"
+  }
+}

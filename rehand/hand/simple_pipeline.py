@@ -16,10 +16,9 @@ from .pinch_pointer import PinchPointerGuard
 from .pinch_model import apply_prediction, features
 from .gestures import observe_gestures
 from .results import HandPipelineOutput, PipelineMetrics
-from .session import HandSession, SessionUpdate, TrackingState
+from .session import HandSession, TrackingState
 from .geometry import edge_quality, handedness_label, visible_palm_support
 from .contact_continuity import ContactContinuity
-from .finger_input import FingerInput
 
 
 class SimpleHandPipeline:
@@ -37,9 +36,6 @@ class SimpleHandPipeline:
         self.controller.preserve_drag_on_finger_loss = bool(getattr(
             landmarker, 'preserve_drag_on_finger_loss', False))
         self.contact_continuity = ContactContinuity()
-        self.finger_input = FingerInput()
-        self.finger_display = None
-        self._gesture_hand = None
         self.clock = clock
         self.lock = threading.RLock()
         self.session = HandSession()
@@ -94,9 +90,6 @@ class SimpleHandPipeline:
             self.pose_estimator.reset()
             self.gesture_engine.reset()
             self.contact_continuity.reset()
-            self.finger_input = FingerInput(not_before=now)
-            self.finger_display = None
-            self._gesture_hand = None
             self.pinch_pointer.reset()
             invalidate = getattr(self.landmarker, 'invalidate', None)
             if invalidate is not None:
@@ -175,7 +168,7 @@ class SimpleHandPipeline:
         return None
 
     def _update_session(self, now, current_cursor):
-        update = self.session.update(now, flow_valid=False)
+        update = self.session.update(now)
         commands = []
         if update.state == TrackingState.LOST:
             had_press = self.controller.state.mouse_pressed
@@ -185,16 +178,14 @@ class SimpleHandPipeline:
                 self.pose_estimator.reset()
                 self.gesture_engine.reset()
                 self.contact_continuity.reset()
-                self.finger_input = FingerInput(not_before=now)
-                self.finger_display = None
-                self._gesture_hand = None
-                addons = getattr(self.landmarker,'addons',None)
-                if addons is not None: addons.invalidate()
                 self.pinch_pointer.reset()
                 self._reset_toggle()
                 self.cursor_mapper.reset(current_cursor)
                 self.cursor_smoother.reset(*current_cursor, now=now)
                 self.target_position = self.last_landmarks = None
+        elif update.state == TrackingState.PREDICTED:
+            self.pinch_pointer.cancel_click_pair()
+            commands.extend(self.controller.set_predicted(0.,'',now))
         elif update.state == TrackingState.HOLD:
             # A normal result interval plus inference latency can briefly
             # exceed the input freshness limit. Keep only the click memory
@@ -224,6 +215,9 @@ class SimpleHandPipeline:
                 return None
             return self._visual_landmarks
 
+    def visual_predicted(self, now=None):
+        return False
+
     def _output(self, update, commands, now, position=None):
         frame_age = max(0.0, now - self.last_frame_at) if self.last_frame_at is not None else 0.0
         observation_age = max(0.0, now - self.last_observation_at) if self.last_observation_at is not None else 0.0
@@ -238,8 +232,7 @@ class SimpleHandPipeline:
         )
         return HandPipelineOutput(position, tuple(commands), self.last_landmarks if hand_fresh else None,
                                   update, metrics, observation_timestamp=self.last_observation_at,
-                                  generation=self.generation, enabled=self.controller.state.enabled,
-                                  gesture_timestamp=self.finger_input.at if self.finger_input.external else None)
+                                  generation=self.generation, enabled=self.controller.state.enabled)
 
     def poll(self, now=None, current_cursor=None):
         live_clock = now is None
@@ -309,14 +302,7 @@ class SimpleHandPipeline:
                                       drag_release=self.drag_release,
                                       world_landmarks=getattr(hand, 'world_landmarks', None),
                                       visible_contact=self.visible_contact)
-        addons = getattr(self.landmarker,'addons',None)
-        decision = self.finger_input.update(measured,addons,hand.landmarks,observed_at,current_time,
-            (width,height),pressed=self.controller.pinch_was_pressed,
-            dragging=self.controller.pinch_dragging,drag_release=self.drag_release)
-        measured = decision.observation
-        self.finger_display = decision.display
-        if (self.controller.preserve_drag_on_finger_loss and not self.visible_contact
-                and not self.finger_input.external):
+        if self.controller.preserve_drag_on_finger_loss and not self.visible_contact:
             measured = self.contact_continuity.update(measured, hand.landmarks,
                 observed_at, width/height, held=self.controller.state.mouse_pressed)
         vector = (features(hand.landmarks, getattr(hand,'world_landmarks',None), width/height)
@@ -333,16 +319,9 @@ class SimpleHandPipeline:
         self.hand_size_pixels = min((max(p.x for p in points)-min(p.x for p in points))*width,
                                     (max(p.y for p in points)-min(p.y for p in points))*height)
         self.scroll_reason = measured.scroll_reason
-        if decision.update:
-            # Contact timing belongs to the finger frame, not the newer palm.
-            action_at = (self.finger_input.at if self.finger_input.external and decision.display is not None
-                         else current_time if self.finger_input.external else observed_at)
-            observation = self.gesture_engine.update(measured, action_at)
-            commands.extend(self.controller.update(observation, 0.0, handedness_label(hand.handedness), action_at,
-                                                    pinch_available=observation.pinch_available,
-                                                    preserve_pending=self.finger_input.external))
-            if self.finger_input.external and self.controller.scroll_supported:
-                self.controller.last_scroll_sample_at = self.finger_input.at
+        observation = self.gesture_engine.update(measured, observed_at)
+        commands.extend(self.controller.update(observation, 0.0, handedness_label(hand.handedness), observed_at,
+                                                pinch_available=observation.pinch_available))
         return measured, commands
 
     def _pointer_position(self, measured, commands, motion_at, current_cursor, *, started=False):
@@ -398,7 +377,6 @@ class SimpleHandPipeline:
                     self._landmark_fps = self.landmark_meter.tick(completed_at)
                 visual = self._select(packet)
                 if visual is None:
-                    self._gesture_hand = None
                     self.pinch_pointer.cancel_click_pair()
                 if visual is not None and 0 <= current_time-packet_time <= TRACKING_TUNING.visual_landmark_age:
                     self._visual_landmarks = visual.landmarks
@@ -420,27 +398,11 @@ class SimpleHandPipeline:
                 self.generation += 1
                 self.cursor_smoother.reset(*self.target_position, now=packet_time)
             before_enabled = self.controller.state.enabled
-            self._gesture_hand = selected
             measured, input_commands = self._observe_input(selected, packet_time, current_time, width, height)
             commands.extend(input_commands)
             if before_enabled != self.controller.state.enabled:
                 self.generation += 1
                 self.pinch_pointer.reset()
             position = self._pointer_position(measured, commands,
-                current_time if self.finger_input.external else packet_time, current_cursor, started=started)
-        elif update.state == TrackingState.TRACKED and self._gesture_hand is not None:
-            addons = getattr(self.landmarker, 'addons', None)
-            if addons is not None and addons.samples()[0]:
-                # The refiner can finish between primary packets. Consume it at
-                # the regular input poll, while the current palm is still fresh.
-                before_enabled = self.controller.state.enabled
-                previous_finger_at = self.finger_input.at
-                measured, input_commands = self._observe_input(self._gesture_hand, self.last_observation_at,
-                    current_time, width, height, primary=False)
-                commands.extend(input_commands)
-                if before_enabled != self.controller.state.enabled:
-                    self.generation += 1
-                    self.pinch_pointer.reset()
-                if self.finger_input.at>previous_finger_at or input_commands:
-                    position = self._pointer_position(measured,commands,current_time,current_cursor)
+                packet_time, current_cursor, started=started)
         return self._output(update, commands, current_time, position)

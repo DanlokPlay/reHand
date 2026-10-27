@@ -12,17 +12,19 @@ class SettingsPage(QWidget):
         self._area_dialog = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        clicks, content = card('Клики и захват')
+        clicks, content = card('Управление', compact=True)
+        self.scroll_field = SliderField('Скорость прокрутки', 1, 20, service.settings.scroll_speed,
+                                       lambda value: service.set_settings(scroll_speed=value))
         self.slowdown_field = SliderField('Замедление перед кликом', 0, 100, service.settings.pinch_slowdown,
                                         lambda value: service.set_settings(pinch_slowdown=value),
-                                        'Уменьшает движение курсора при неполном щипке. 0 — выключено.')
+                                        'Замедляет курсор при сближении пальцев. 0 — выключено.')
         self.release_field = SliderField('Раскрытие для отпускания', 0, 100, service.settings.drag_release,
                                        lambda value: service.set_settings(drag_release=value),
                                        'Меньшее значение позволяет раньше отпустить захват.')
+        content.addWidget(self.scroll_field)
         content.addWidget(self.slowdown_field)
-        content.addSpacing(10)
         content.addWidget(self.release_field)
-        content.addWidget(button('Сбросить параметры кликов', lambda: service.set_settings(pinch_slowdown=0, drag_release=30), 'quiet'))
+        content.addWidget(button('Сбросить управление', lambda: service.set_settings(scroll_speed=5, pinch_slowdown=0, drag_release=30), 'quiet'))
         reset_profile = button('Сбросить настройку щипка', service.reset_pinch_profile, 'quiet')
         reset_profile.setVisible(service.experimental_pinch)
         content.addWidget(reset_profile)
@@ -30,7 +32,7 @@ class SettingsPage(QWidget):
         self.advanced_panel = QWidget(self)
         advanced = QVBoxLayout(self.advanced_panel)
         advanced.setContentsMargins(0, 0, 0, 0)
-        display, content = card('Отображение')
+        display, content = card('Отображение', compact=True)
         self.mirror = CheckBox('Зеркальное движение')
         self.mirror.setToolTip('Курсор движется в ту же сторону, что и рука в зеркальном предпросмотре.')
         self.mirror.toggled.connect(lambda value: service.set_settings(inverse_x=value))
@@ -39,7 +41,7 @@ class SettingsPage(QWidget):
         for control in (self.mirror, self.skeleton):
             control.setCursor(Qt.PointingHandCursor)
             content.addWidget(control)
-        area, content = card('Зона управления')
+        area, content = card('Зона управления', compact=True)
         row = QHBoxLayout()
         self.area_selector = QComboBox()
         self.area_selector.addItem('Стандартная', 'compact')
@@ -53,7 +55,7 @@ class SettingsPage(QWidget):
         advanced.addWidget(display)
         advanced.addWidget(area)
         advanced.addStretch()
-        self.advanced_panel.hide()
+        self.advanced_panel.show()
         self.present(service.latest())
 
     def show_area(self):
@@ -79,6 +81,7 @@ class SettingsPage(QWidget):
             control.setChecked(value)
             control.blockSignals(False)
         self.slowdown_field.present(settings.pinch_slowdown)
+        self.scroll_field.present(settings.scroll_speed)
         self.release_field.present(settings.drag_release)
         self.area_selector.blockSignals(True)
         self.area_selector.setCurrentIndex(max(0, self.area_selector.findData(settings.control_area)))

@@ -71,4 +71,4 @@ FP32, batch 1; 20 прогревов HandOccNet, синхронизация CUDA
 - `D:\_reHand-lab\handoccnet\evaluation\20261021-103442-558878Z-comparison.png` и аналогичный файл второй записи — визуальные сравнения.
 - `D:\_reHand-lab\handoccnet\public-sanity.png`, `sensitivity-*.png`, `sensitivity.json` — контроль примера авторов и чувствительности к области.
 
-Инструкция: [tools/handoccnet_lab/README.md](../../../tools/handoccnet_lab/README.md). Личные изображения и координаты остаются локальными.
+Инструкция: [tools/handoccnet_lab/README.md](../models/handoccnet.md). Личные изображения и координаты остаются локальными.

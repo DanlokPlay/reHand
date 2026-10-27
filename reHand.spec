@@ -9,7 +9,6 @@ from pathlib import Path
 import PySide6
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
-import onnxruntime
 
 
 # Build helpers may add unrelated native libraries to PATH. Resolve DLLs only
@@ -33,25 +32,16 @@ qt_runtime_binaries = [
 
 mediapipe_datas = collect_data_files("mediapipe", subdir="modules")
 mediapipe_binaries = collect_dynamic_libs("mediapipe")
-refiner_binaries = collect_dynamic_libs('onnxruntime')
 mediapipe_hiddenimports = [
     "mediapipe.tasks.c",
     "mediapipe.tasks.python.vision.hand_landmarker",
     "cv2_enumerate_cameras",
     "av",
     "rehand.camera.scrcpy",
-    'onnxruntime',
-    'onnxruntime.capi._pybind_state',
 ]
 runtime_datas = [
     ("assets/hand_landmarker.task", "assets"),
-    ('assets/rtmpose_hand5.onnx','assets'),
-    ('assets/rtmpose_hand5.json','assets'),
 ]
-refiner_manifest = json.loads(Path('assets/rtmpose_hand5.json').read_text(encoding='utf-8'))
-if hashlib.sha256(Path('assets/rtmpose_hand5.onnx').read_bytes()).hexdigest() != refiner_manifest['sha256']:
-    raise RuntimeError('RTMPose model checksum mismatch')
-runtime_datas.extend(collect_data_files('onnxruntime',includes=['LICENSE','ThirdPartyNotices.txt']))
 phone_runtime = Path('assets/scrcpy')
 phone_manifest = json.loads((phone_runtime/'manifest.json').read_text(encoding='utf-8'))
 for name, expected in phone_manifest['files'].items():
@@ -60,16 +50,16 @@ for name, expected in phone_manifest['files'].items():
 runtime_datas.extend((str(path), 'runtime/scrcpy') for path in phone_runtime.iterdir() if path.is_file())
 
 a = Analysis(
-    ["main.py"],
+    [os.environ.get('REHAND_BUILD_ENTRY', 'main.py')],
     pathex=[],
-    binaries=qt_runtime_binaries + mediapipe_binaries + refiner_binaries,
+    binaries=qt_runtime_binaries + mediapipe_binaries,
     datas=mediapipe_datas + runtime_datas,
     hiddenimports=mediapipe_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=["pytest", "tkinter", "PyQt5", "PyQt6", "pykinect2", "comtypes", "pyautogui", "windows_capture", "rehand.gaze", "rehand.kinect",
-              'torch','onnxruntime.training','onnxruntime.quantization','onnxruntime.transformers'],
+              'torch','onnxruntime','rehand.training','rehand.evaluation','rehand.hand.refiner','rehand.hand.continuity'],
     noarchive=False,
     optimize=0,
 )
@@ -81,7 +71,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="reHand",
+    name=os.environ.get('REHAND_BUILD_NAME', 'reHand'),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -10,7 +10,6 @@ from .hotkey import PauseHotkey
 from .settings_page import SettingsPage
 from .settings_dialog import SettingsDialog
 from .pinch_setup import PinchSetupDialog
-from .addons import AddonsDialog
 from .style import STYLE
 
 
@@ -50,15 +49,12 @@ class MainWindow(QMainWindow):
         self.notice.setWordWrap(True)
         root.addWidget(self.notice)
         self.camera_page = CameraPage(service)
-        root.addWidget(self.camera_page)
         self.settings_page = SettingsPage(service)
-        self.control_page = ControlPage(service, self.show_test, self.show_pinch_setup,self.show_addons)
+        self.control_page = ControlPage(service)
         root.addWidget(self.control_page, 1)
         self.settings_dialog = SettingsDialog(service, self.camera_page, self.settings_page, self)
-        self.camera_page.manualRequested.connect(self.show_settings)
         self.pinch_dialog = None
         self.test_dialog = None
-        self.addons_dialog = None
         self.help_dialog = HelpDialog(self)
         self.help_dialog.finished.connect(lambda _:service.end_configuration())
         self.hotkey = PauseHotkey(QApplication.instance(), service.toggle) if register_hotkey else None
@@ -81,7 +77,7 @@ class MainWindow(QMainWindow):
                             state.stage if not state.ready else 'Управление включено' if state.enabled else 'На паузе')
         self.pause_button.setText('Пауза' if state.enabled else 'Включить управление')
         self.pause_button.setEnabled(state.ready and not state.testing)
-        message = state.input_error or ('Выберите камеру или нажмите «Повторить»' if state.error else '')
+        message = state.input_error or ('Камера недоступна · откройте настройки' if state.error else '')
         self.notice.setText(message)
         self.notice.setVisible(bool(message))
         if QApplication.activeModalWidget() is None:
@@ -95,6 +91,8 @@ class MainWindow(QMainWindow):
         if self.test_dialog is not None:
             self.test_dialog.raise_()
             return
+        if self.settings_dialog.isVisible():
+            self.settings_dialog.accept()
         if self.service.begin_test():
             dialog = GestureTestDialog(self.service, self)
             self.test_dialog = dialog
@@ -105,21 +103,13 @@ class MainWindow(QMainWindow):
         if self.pinch_dialog is not None:
             self.pinch_dialog.raise_()
             return
+        if self.settings_dialog.isVisible():
+            self.settings_dialog.accept()
         if self.service.begin_pinch_setup():
             dialog = PinchSetupDialog(self.service,self)
             self.pinch_dialog = dialog
             dialog.finished.connect(lambda: self._finish_overlay('pinch_dialog',dialog))
             dialog.open()
-
-    def show_addons(self):
-        if self.addons_dialog is not None:
-            self.addons_dialog.raise_()
-            return
-        self.service.begin_configuration()
-        dialog = AddonsDialog(self.service,self)
-        self.addons_dialog = dialog
-        dialog.finished.connect(lambda:self._finish_overlay('addons_dialog',dialog))
-        dialog.open()
 
     def _finish_overlay(self, name, dialog):
         setattr(self,name,None)
@@ -129,7 +119,11 @@ class MainWindow(QMainWindow):
         if not self.settings_dialog.isVisible():
             self.service.begin_configuration()
             self.settings_dialog.present(self.service.latest())
+            available = self.screen().availableGeometry()
+            self.settings_dialog.resize(min(1000, available.width()), min(820, available.height()))
             self.settings_dialog.open()
+        else:
+            self.settings_dialog.raise_()
 
     def show_help(self):
         if not self.help_dialog.isVisible():
@@ -144,8 +138,6 @@ class MainWindow(QMainWindow):
             self.pinch_dialog.close()
         if self.test_dialog is not None:
             self.test_dialog.close()
-        if self.addons_dialog is not None:
-            self.addons_dialog.close()
         if self.hotkey:
             self.hotkey.close()
         self.service.close()

@@ -16,6 +16,7 @@ from PySide6.QtGui import QFont,QFontDatabase
 from PySide6.QtWidgets import QApplication
 
 from rehand.ui.main_window import MainWindow
+from rehand.camera.models import CameraDevice, CameraFormat
 from tests.test_native_ui import preview_service
 
 
@@ -27,6 +28,9 @@ def main():
     output.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory() as folder:
         service = preview_service(Path(folder))
+        service.sources.devices = (CameraDevice('demo:webcam', 0, cv2.CAP_MSMF, 'Веб-камера'),)
+        service.sources.formats = lambda _: (CameraFormat(640,480,30), CameraFormat(1280,720,30))
+        service.settings = replace(service.settings,camera_id='demo:webcam')
         frame = np.zeros((480,640,3),np.uint8)
         frame[:]=(42,34,26)
         for x in range(0,640,40): cv2.line(frame,(x,0),(x,479),(53,46,37),1)
@@ -45,11 +49,20 @@ def main():
             application.processEvents()
             window.refresh_state()
             assert window.grab().save(str(output))
+            preview = service.snapshot
+            window.show_settings()
+            service.snapshot = preview
+            window.refresh_state()
+            window.settings_dialog.resize(1000,820)
+            application.processEvents()
+            settings_output = output.with_name('settings-window.png')
+            assert window.settings_dialog.grab().save(str(settings_output))
         finally:
             window.close()
             service.wait_closed(3)
             service._settings_writer.shutdown(wait=True)
     print(output)
+    print(settings_output)
 
 
 if __name__ == '__main__': main()

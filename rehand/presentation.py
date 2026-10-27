@@ -20,6 +20,7 @@ class Snapshot:
     frame_sequence: int = 0
     frame_timestamp: float | None = None
     landmarks: tuple[tuple[float, float], ...] = ()
+    landmarks_predicted: bool = False
     tracking: str = 'LOST'
     action: str = ''
     scroll_reason: str = ''
@@ -39,15 +40,6 @@ class Snapshot:
     pinch_rearm_required: bool = False
     pinch_profile: bool = False
     visible_contact: bool = False
-    hand_refiner: bool = False
-    finger_flow: bool = False
-    addon_status: str = 'Надстройки выключены'
-    addon_error: bool = False
-    finger_source: str = 'MediaPipe'
-    finger_status: str = ''
-    finger_landmarks: tuple[tuple[float,float], ...] = ()
-    finger_predicted: bool = False
-    finger_age_ms: float | None = None
     pinch_probability: float | None = None
     hand_size_pixels: float = 0.0
     recognition_hint: str = ''

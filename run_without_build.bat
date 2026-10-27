@@ -4,9 +4,9 @@ cd /d "%~dp0"
 
 echo [RUN] Starting reHand from source...
 if exist "%~dp0.venv\Scripts\python.exe" (
-  "%~dp0.venv\Scripts\python.exe" main.py --visible-contact
+  "%~dp0.venv\Scripts\python.exe" main.py
 ) else (
-  py -3.12 main.py --visible-contact
+  py -3.12 main.py
 )
 
 if errorlevel 1 (

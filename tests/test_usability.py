@@ -100,6 +100,33 @@ def test_closed_inventory_discards_late_results():
     assert catalog.latest().revision==revision and not queried
 
 
+def test_webcam_inventory_never_queries_android():
+    calls = []
+    def phone():
+        raise AssertionError('Webcam discovery must not start ADB')
+    sources = SimpleNamespace(devices=(), refresh=lambda: calls.append('webcams'), phone_devices=phone)
+    catalog = CameraCatalog(sources)
+    try:
+        catalog.refresh(phone=False)
+        wait_for(lambda: not catalog.latest().busy)
+        assert calls == ['webcams'] and not catalog.latest().error
+        assert catalog.latest().phone_state == 'unknown'
+    finally:
+        catalog.close()
+
+
+def test_automatic_camera_selection_stays_automatic_after_success(tmp_path):
+    from .test_application import build, Sources, Source
+    service, _ = build(tmp_path, Sources(Source('webcam')))
+    try:
+        service.start()
+        wait_for(lambda: service.latest().ready)
+        assert service.settings.source == 'camera' and service.settings.camera_id == ''
+        assert service.connected_settings.camera_id == 'webcam'
+    finally:
+        service.close()
+
+
 def test_repeated_inventory_serializes_queries_and_discards_superseded_work():
     entered, finish = threading.Event(), threading.Event()
     calls = []
@@ -141,7 +168,7 @@ def test_saved_device_and_resolution_select_by_value_and_manual_opens(qt, tmp_pa
         assert page.device_picker.currentText() == 'USB Camera'
         assert page.device_picker.count() == 3
         assert page.resolution.currentData() == (1280, 720)
-        page.device_picker.setCurrentIndex(1)
+        page.device_picker.setCurrentIndex(next(i for i in range(page.device_picker.count()) if page.device_picker.itemData(i)==('scrcpy','')))
         assert page.device_picker.currentText() == 'Телефон Android'
         window.show_settings()
         assert page.manual_panel.isVisible()
@@ -170,16 +197,15 @@ def test_recovery_returns_the_most_recent_working_camera_and_keeps_gesture_setti
         service.close()
 
 
-def test_one_screen_has_camera_quick_settings_and_overlays(qt, tmp_path):
+def test_main_screen_has_information_and_one_shared_settings_window(qt, tmp_path):
     window = MainWindow(preview_service(tmp_path), register_hotkey=False)
     try:
         window.show()
         qt.processEvents()
         assert not hasattr(window, 'pages') and not hasattr(window, 'nav_buttons')
-        for control in (window.camera_page.device_picker, window.camera_page.preset,
-                        window.camera_page.apply_button, window.control_page.video,
-                        window.control_page.test_button, window.control_page.scroll_field.slider):
+        for control in (window.control_page.video, window.control_page.cursor_screen, window.settings_button):
             assert control.isVisible()
+        assert not window.camera_page.device_picker.isVisible()
         assert not window.settings_dialog.isVisible()
         window.show_settings()
         qt.processEvents()
@@ -188,6 +214,12 @@ def test_one_screen_has_camera_quick_settings_and_overlays(qt, tmp_path):
         assert window.settings_page.area_selector.isVisible()
         assert window.settings_page.slowdown_field.slider.isVisible()
         assert window.settings_page.release_field.slider.isVisible()
+        assert window.settings_page.scroll_field.slider.isVisible()
+        assert not hasattr(window.settings_dialog, 'addons')
+        assert window.camera_page.device_picker.isVisible()
+        assert not hasattr(window, 'addons_dialog')
+        buttons = [item.text() for item in window.findChildren(QPushButton) if item.isVisible()]
+        assert 'Дополнительно' not in buttons and 'Надстройки' not in buttons
         window.settings_dialog.reject()
         assert not window.settings_dialog.isVisible()
         window.show_help()
@@ -205,19 +237,21 @@ def test_camera_edits_cancel_apply_once_and_never_reconnect_on_navigation(qt,tmp
     try:
         page=window.camera_page
         window.show()
-        page.device_picker.setCurrentIndex(1)
+        window.show_settings()
+        phone = next(i for i in range(page.device_picker.count()) if page.device_picker.itemData(i)==('scrcpy',''))
+        page.device_picker.setCurrentIndex(phone)
+        assert len(calls)==1 and service.settings.source=='scrcpy'
         page.zoom_field.slider.setValue(150)
-        assert calls==[] and service.settings.source=='camera'
+        assert len(calls)==1 and service.settings.phone_zoom==1
         page.cancel_draft()
-        assert page.draft.value.source=='camera' and service.settings.phone_zoom==1
-        page.device_picker.setCurrentIndex(1)
+        assert page.draft.value.source=='scrcpy' and service.settings.phone_zoom==1
         page.zoom_field.slider.setValue(150)
         page.apply_camera()
-        assert len(calls)==1 and service.settings.source=='scrcpy' and service.settings.phone_zoom==1.5
+        assert len(calls)==2 and service.settings.source=='scrcpy' and service.settings.phone_zoom==1.5
         for _ in range(2):
             window.show_settings()
             window.settings_dialog.close()
-        assert len(calls)==1
+        assert len(calls)==2
     finally:
         window.close()
 
@@ -245,5 +279,48 @@ def test_quiet_button_has_real_hover_pressed_and_disabled_feedback(qt,tmp_path):
         item.setEnabled(False)
         QTest.mouseRelease(item,Qt.LeftButton)
         assert item.cursor().shape()==Qt.ArrowCursor
+    finally:
+        window.close()
+
+
+def test_gesture_check_from_settings_ends_configuration_and_uses_virtual_mouse(qt, tmp_path):
+    from .test_application import build
+    service, mouse = build(tmp_path)
+    window = MainWindow(service, register_hotkey=False)
+    try:
+        service.start()
+        wait_for(lambda: service.latest().ready)
+        window.show()
+        window.show_settings()
+        assert service._configuration_depth == 1
+        QTest.mouseClick(window.settings_dialog.test_button, Qt.LeftButton)
+        qt.processEvents()
+        assert not window.settings_dialog.isVisible()
+        assert service._configuration_depth == 0
+        assert window.test_dialog.isVisible() and service.latest().testing
+        window.test_dialog.close()
+        qt.processEvents()
+        assert not service.latest().enabled and not service.latest().testing
+        assert not mouse.left_pressed and not mouse.moves
+    finally:
+        window.close()
+
+
+def test_camera_choice_can_replace_a_pending_connection(qt, tmp_path, monkeypatch):
+    from rehand.camera.models import CameraDevice
+    service = preview_service(tmp_path)
+    service.sources.devices = (CameraDevice('A', 0, 1400, 'Camera'), CameraDevice('B', 1, 1400, 'Camera'))
+    calls = []
+    service.connect_source = lambda **kwargs: calls.append(service.settings.camera_id)
+    monkeypatch.setattr(type(service), 'connecting', property(lambda _: True))
+    window = MainWindow(service, register_hotkey=False)
+    try:
+        picker = window.camera_page.device_picker
+        for identity in ('A', 'B'):
+            picker.setCurrentIndex(next(index for index in range(picker.count())
+                                        if picker.itemData(index) == ('camera', identity)))
+        assert calls == ['A', 'B'] and service.settings.camera_id == 'B'
+        titles = [picker.itemText(index) for index in range(picker.count())]
+        assert 'Camera · 1' in titles and 'Camera · 2' in titles
     finally:
         window.close()

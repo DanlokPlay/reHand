@@ -32,8 +32,9 @@ class VideoWidget(QWidget):
         mirror_changed = self.mirror != settings.inverse_x
         area = settings.active_control_area
         message = snapshot.error or snapshot.stage
-        landmarks = snapshot.finger_landmarks or snapshot.landmarks
-        repaint = (changed or self.landmarks != landmarks or self.predicted != snapshot.finger_predicted or mirror_changed
+        landmarks = snapshot.landmarks
+        predicted = snapshot.landmarks_predicted
+        repaint = (changed or self.landmarks != landmarks or self.predicted != predicted or mirror_changed
                    or self.skeleton != settings.skeleton or self.control_area != area
                    or self.message != message)
         if snapshot.frame is None:
@@ -47,7 +48,7 @@ class VideoWidget(QWidget):
             self._display_image = self.image.flipped(Qt.Horizontal) if settings.inverse_x else self.image
         self.generation, self.sequence = snapshot.generation, snapshot.frame_sequence
         self.landmarks = landmarks
-        self.predicted = snapshot.finger_predicted and bool(snapshot.finger_landmarks)
+        self.predicted = bool(predicted)
         self.mirror, self.skeleton = settings.inverse_x, settings.skeleton
         self.control_area = area
         self.message = message

@@ -211,7 +211,7 @@ def test_full_frame_and_crop_have_separate_video_memory_and_one_call_per_frame(m
         def close(self): self.closed += 1
     monkeypatch.setattr('rehand.hand.landmarker.mp.tasks.vision.HandLandmarker.create_from_options',
                         lambda options: Native())
-    adapter = AsyncHandLandmarker()
+    adapter = AsyncHandLandmarker(region_tracking=True)
     try:
         frame = np.zeros((480, 640, 3), np.uint8)
         for at in (1., 1.04):

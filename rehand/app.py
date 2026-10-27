@@ -20,17 +20,14 @@ def select_primary_monitor(monitors):
 
 
 def run():
-    visible_contact = '--visible-contact' in sys.argv
     application = QApplication.instance() or QApplication(sys.argv)
     application.setApplicationName('reHand')
     application.setFont(QFont('Segoe UI', 10))
     primary = select_primary_monitor(get_monitors())
     screen = ScreenRect(primary.x, primary.y, primary.width, primary.height)
     mouse = VirtualMouse(screen) if os.environ.get('REHAND_NO_INPUT') == '1' else MouseController()
-    service = ApplicationService(screen, mouse, visible_contact=visible_contact)
+    service = ApplicationService(screen, mouse, visible_contact=True)
     window = MainWindow(service)
-    if visible_contact:
-        window.setWindowTitle('reHand · Видимое касание (пробный режим)')
     window.show()
     available = application.primaryScreen().availableGeometry()
     window.resize(min(1180, available.width()), min(820, available.height()))

@@ -15,3 +15,8 @@
 *.onnx binary
 *.task binary
 *.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.docx binary
+*.svg text eol=lf

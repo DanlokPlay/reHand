@@ -58,7 +58,7 @@ class CameraCatalog:
                     refresh = getattr(self.sources, 'refresh', None)
                     if refresh is not None and not phone:
                         refresh()
-                    inspect = getattr(self.sources, 'phone_devices', None)
+                    inspect = getattr(self.sources, 'phone_devices', None) if phone else None
                     if inspect is not None and not cancel.is_set():
                         devices = inspect()
                         state = ('multiple' if len(devices) > 1 else
@@ -66,7 +66,7 @@ class CameraCatalog:
                                  if devices else 'disconnected')
                         if state == 'authorized' and not cancel.is_set():
                             self.sources.refresh_phone(facing, cancel)
-                    elif inspect is None:
+                    elif phone and inspect is None:
                         state = 'disconnected'
             except Exception as failure:
                 error = str(failure)

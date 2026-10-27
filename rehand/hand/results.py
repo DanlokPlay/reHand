@@ -28,4 +28,5 @@ class HandPipelineOutput:
     generation: int = 0
     enabled: bool = True
     gesture_timestamp: float | None = None
+    motion_timestamp: float | None = None
 

@@ -46,12 +46,13 @@ def button(text, callback, name=''):
     return ActionButton(text, callback, name)
 
 
-def card(title=''):
+def card(title='', *, compact=False):
     frame = QFrame()
     frame.setObjectName('card')
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(18, 18, 18, 18)
-    layout.setSpacing(12)
+    margin = 14 if compact else 18
+    layout.setContentsMargins(margin, margin, margin, margin)
+    layout.setSpacing(8 if compact else 12)
     if title:
         layout.addWidget(label(title, 'sectionTitle'))
     return frame, layout

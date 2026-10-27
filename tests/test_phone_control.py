@@ -186,6 +186,7 @@ def test_windows_timing_balances_requests_and_restores_original_policy(monkeypat
 
 def test_phone_fps_and_release_controls_apply_and_minimized_preview_is_skipped(qt, tmp_path, monkeypatch):
     service = preview_service(tmp_path)
+    monkeypatch.setattr(service, 'connect_source', lambda **kwargs: None)
     window = MainWindow(service, register_hotkey=False)
     dialog = CameraPage(service)
     try:

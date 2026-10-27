@@ -4,6 +4,7 @@ import threading
 from .camera.scrcpy import query_phone_capabilities
 from .camera.android import device_states, find_adb_executable
 from .camera.history import ModeHistory, ModeRecord, phone_key
+from .camera.selection import resolve_camera_device
 import time
 
 from .camera import (CameraService, CameraFormat, ScrcpyCameraService, enumerate_camera_devices,
@@ -19,6 +20,7 @@ class SourceManager:
         self._phone_caps = {}
         self._phone_serial = None
         self._phone_requests = {}
+        self._last_camera_id = ''
         self.history = history or ModeHistory()
 
     def phone_devices(self):
@@ -33,8 +35,13 @@ class SourceManager:
         if settings.source == 'scrcpy':
             key = phone_key(self._phone_serial, settings.facing) if self._phone_serial else ''
         else:
-            key = settings.camera_id
-        return self.history.records(key)
+            key = settings.camera_id or self._last_camera_id
+        records = self.history.records(key)
+        if settings.source == 'camera' and not records:
+            device = resolve_camera_device(self.devices, key)
+            if device is not None and resolve_camera_device(self.devices, device.legacy_id) is device:
+                records = self.history.records(device.legacy_id)
+        return records
 
     def record_failure(self, source, settings, status):
         if settings.source == 'camera' and settings.resolution:
@@ -75,6 +82,7 @@ class SourceManager:
 
     def formats(self, device_id):
         with self.lock:
+            device_id = device_id or self._last_camera_id
             remembered = tuple(CameraFormat(r.width, r.height, r.measured) for r in self.history.records(device_id) if r.success)
             return verified_resolution_options((*self.verified.get(device_id, ()), *remembered))
 
@@ -82,6 +90,7 @@ class SourceManager:
         if status.ready and status.width and status.height:
             if not status.device_id.startswith('scrcpy:'):
                 self.history.record_status(status)
+                self._last_camera_id = status.device_id
             with self.lock:
                 formats = self.verified.get(status.device_id, ())
                 self.verified[status.device_id] = verified_resolution_options(
@@ -95,10 +104,10 @@ class SourceManager:
         profile = load_saved_camera_profile()
         ordered = ordered_camera_devices(devices, profile, settings.camera_id)
         if settings.camera_id:
-            selected = tuple(d for d in ordered if d.id == settings.camera_id)
-            if not selected:
+            selected = resolve_camera_device(devices, settings.camera_id)
+            if selected is None:
                 raise RuntimeError('Выбранная камера недоступна. Выберите другую в настройках.')
-            ordered = selected
+            ordered = (selected,)
         if not ordered:
             raise RuntimeError('Камеры не найдены. Подключите камеру или телефон.')
         return tuple(CameraService(device_index=d.index, device_id=d.id, device_name=d.name,

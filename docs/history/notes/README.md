@@ -6,6 +6,12 @@
 
 | Отчёт | Тема |
 |---|---|
+| [2026-10-28-github-preparation](2026-10-28-github-preparation.md) | Подготовка исходников GitHub, архив локальных сборок и проверка без них |
+| [2026-10-23-hamer-live-trial](2026-10-23-hamer-live-trial.md) | Отдельная сборка с камерой и HaMeR, ускорение ViT, IPC и проверка управления на записях |
+| [2026-10-23-hamer-anyhand-omnihands](2026-10-23-hamer-anyhand-omnihands.md) | Реальные прогоны трёх моделей, две камеры, сравнение движения и будущего контекста |
+| [2026-10-22-hamer-hamba-maskhand](2026-10-22-hamer-hamba-maskhand.md) | Реальный прогон HaMeR, ограничения загрузки Hamba и доступности MaskHand |
+| [2026-10-22-clean-baseline](2026-10-22-clean-baseline.md) | Чистая сборка без надстроек и следующие кандидаты |
+| [2026-10-22-pinch-release-guard](2026-10-22-pinch-release-guard.md) | Повторное распознавание участка и ограниченная защита отпускания |
 | [2026-10-16-restored-comparison-builds](2026-10-16-restored-comparison-builds.md) | Две версии для сравнения |
 | [2026-10-18-click-drag-separation-verification](2026-10-18-click-drag-separation-verification.md) | Двойной щипок без случайного выделения |
 | [2026-10-18-fast-double-pinch-verification](2026-10-18-fast-double-pinch-verification.md) | Ускорение двух щипков |
@@ -40,3 +46,5 @@
 | [2026-10-21-occlusion-recordings-analysis](2026-10-21-occlusion-recordings-analysis.md) | Две записи перекрытия и отдельная проба по изображению |
 | [2026-10-21-pixel-pinch-withdrawal](2026-10-21-pixel-pinch-withdrawal.md) | Отзыв пробы по изображению после ложных зажимов |
 | [2026-10-21-visible-contact-trial](2026-10-21-visible-contact-trial.md) | Пробный режим нажатия по видимому касанию |
+| [2026-10-22-additional-model-comparison](2026-10-22-additional-model-comparison.md) | simpleHand, MobRecon, HaWoR, модели касания и полный кадр MP |
+| [2026-10-23-unified-project](2026-10-23-unified-project.md) | Один проект MediaPipe/HaMeR, архив, единые измерения и ограничения точности |

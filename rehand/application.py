@@ -88,9 +88,6 @@ class ApplicationService:
             with self.lock:
                 canceled = self.closed
                 if not canceled:
-                    configure = getattr(model,'configure_addons',None)
-                    if configure is not None:
-                        configure(self.settings.hand_refiner,self.settings.finger_flow)
                     mapper = AbsolutePalmMapper(self.screen, self.settings.inverse_x,
                                                 control_area=self.settings.active_control_area)
                     self.pipeline = SimpleHandPipeline(model, mapper, clock=self.clock,
@@ -130,35 +127,15 @@ class ApplicationService:
                       frame_sequence=self._frame_sequence, frame_timestamp=self._frame_at,
                       testing=self.virtual is not None, source_size=self._source_size,
                       visible_contact=self.visible_contact)
-        values.update(hand_refiner=self.settings.hand_refiner,finger_flow=self.settings.finger_flow)
-        if self.settings.hand_refiner:
-            values['addon_status'] = 'RTMPose: ожидание распознавания'
-        elif self.settings.finger_flow:
-            values['addon_status'] = 'Сопровождение пальцев включено'
         values['cursor'] = self.cursor_position()
         if pipeline is not None:
             with pipeline.lock:
                 state = pipeline.controller.state
-                addons = getattr(pipeline.landmarker,'addons',None)
-                if addons is not None:
-                    status = addons.status()
-                    values['addon_error'] = bool(status['error'])
-                    values.update(addon_status=status['error'] or ('RTMPose: загрузка / ожидание руки' if status['loading'] else
-                        f'RTMPose: {status["milliseconds"]:.0f} мс' if status['rtmpose'] else
-                        'Сопровождение пальцев включено' if status['flow'] else 'Надстройки выключены'))
-                finger = pipeline.finger_input
-                values.update(finger_source=finger.source,finger_predicted=finger.predicted,
-                    finger_status=finger.reason if finger.external else '',
-                    finger_age_ms=finger.age_ms if finger.external else None)
-                if pipeline.finger_display is not None and self._source_ready and pipeline.last_observation_at is not None:
-                    fresh = 0 <= now-pipeline.last_observation_at <= .09
-                    if finger.external: fresh = fresh and 0 <= now-finger.at <= .09
-                    if fresh:
-                        values['finger_landmarks'] = tuple((p.x,p.y) for p in pipeline.finger_display.landmark)
                 age = now - pipeline.last_observation_at if pipeline.last_observation_at is not None else None
                 landmarks = pipeline.visual_landmarks(now) if self._source_ready else None
                 values.update(enabled=ready and state.enabled and not self._configuration_depth, tracking=state.tracking_state,
                               landmarks=tuple((p.x, p.y) for p in landmarks.landmark) if landmarks else (),
+                              landmarks_predicted=pipeline.visual_predicted(now),
                               observation_age_ms=max(0, age * 1000) if age is not None and self._source_ready else None,
                               camera_fps=(self._phone_fps if self._phone_fps is not None else pipeline._camera_fps)
                                          if self._source_ready else 0,
@@ -203,7 +180,7 @@ class ApplicationService:
             return True
 
     def _profile_for_source(self):
-        return self.pinch_profiles.models.get(self._source_identity) if self.experimental_pinch and not self.settings.hand_refiner else None
+        return self.pinch_profiles.models.get(self._source_identity) if self.experimental_pinch else None
 
     def capture_pinch_example(self):
         with self.lock:
@@ -321,13 +298,6 @@ class ApplicationService:
                 return
             values = {**vars(self.settings), **changes}
             settings = type(self.settings).from_dict(values)
-            addons_changed = (settings.hand_refiner,settings.finger_flow) != (self.settings.hand_refiner,self.settings.finger_flow)
-            if addons_changed:
-                self._pause_locked()
-                if self.pipeline:
-                    configure = getattr(self.pipeline.landmarker,'configure_addons',None)
-                    if configure is not None:
-                        configure(settings.hand_refiner,settings.finger_flow)
             if self.runtime and (settings.inverse_x != self.settings.inverse_x
                                  or settings.control_area != self.settings.control_area
                                  or settings.active_control_area != self.settings.active_control_area
@@ -461,8 +431,11 @@ class ApplicationService:
                     with self.pipeline.lock:
                         self.pipeline.pinch_model = self._profile_for_source()
                 self._notice = status.warning or ''
-                if settings.source == 'camera' and not settings.camera_id:
-                    self.set_settings(camera_id=status.device_id)
+                if settings.source == 'camera':
+                    # Automatic selection remains automatic on the next launch.
+                    # Only migrate a user's explicit legacy device identifier.
+                    if settings.camera_id and settings.camera_id != status.device_id:
+                        self.set_settings(camera_id=status.device_id)
                     settings = replace(settings, camera_id=status.device_id)
                 self._last_source_settings = settings
                 self._publish_locked()

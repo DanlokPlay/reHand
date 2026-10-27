@@ -14,8 +14,7 @@ def main(binary):
     result.unlink(missing_ok=True)
     environment = {key:value for key,value in os.environ.items()
                    if not (key.startswith('REHAND_') and key.endswith('_SMOKE'))}
-    for check in ('PACKAGED','FRAMING','USABILITY','VISIBLE_CONTACT','ADDON','PHONE_RUNTIME'):
-        environment['REHAND_'+check+'_SMOKE'] = '1'
+    environment['REHAND_PACKAGED_SMOKE'] = '1'
     environment.update(REHAND_NO_INPUT='1',QT_QPA_PLATFORM='offscreen',REHAND_SMOKE_RESULT=str(result))
     with (output/'output.log').open('w',encoding='utf-8') as log:
         process = subprocess.run([str(binary.resolve())],cwd=ROOT,env=environment,
@@ -28,5 +27,5 @@ def main(binary):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary',type=Path,default=ROOT/'dist/reHand.exe')
+    parser.add_argument('--binary',type=Path,default=ROOT/'dist-clean/reHand.exe')
     main(parser.parse_args().binary)

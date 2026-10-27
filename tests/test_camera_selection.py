@@ -64,6 +64,34 @@ def test_explicit_camera_choice_has_priority_over_saved_camera():
     )
 
 
+def test_automatic_selection_prefers_physical_webcam_over_saved_virtual_camera():
+    physical = device('webcam', 1)
+    virtual = device('virtual:obs')
+    assert ordered_camera_devices((virtual, physical), profile(virtual.id)) == (physical, virtual)
+    assert ordered_camera_devices((physical, virtual), profile(physical.id), virtual.id) == (virtual, physical)
+
+
+def test_source_manager_migrates_unambiguous_legacy_id_and_rejects_missing_choice(monkeypatch, tmp_path):
+    import pytest
+    from rehand.sources import SourceManager
+    from rehand.settings import Settings
+    from rehand.camera.history import ModeHistory
+    from dataclasses import replace
+    monkeypatch.setattr('rehand.sources.load_saved_camera_profile', lambda: None)
+    manager = SourceManager(ModeHistory(tmp_path/'modes.json'))
+    first = device('usb:1234:5678:camera@one')
+    second = device('usb:1234:5678:camera@two', 1)
+    manager.devices = (first,)
+    settings = Settings(camera_id=first.legacy_id)
+    assert manager.candidates(settings)[0].device_id == first.id
+    manager.devices = (first, second)
+    with pytest.raises(RuntimeError):
+        manager.candidates(settings)
+    assert manager.candidates(replace(settings, camera_id=second.id))[0].device_id == second.id
+    with pytest.raises(RuntimeError):
+        manager.candidates(replace(settings, camera_id='missing'))
+
+
 def test_declared_resolution_is_added_once():
     camera = CameraDevice(
         "camera-a",

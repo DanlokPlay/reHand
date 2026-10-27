@@ -30,6 +30,7 @@ class LandmarkPacket:
     task_timestamp_ms: int
     hands: tuple[LandmarkedHand, ...]
     completed_at: float | None = None
+    palm_motion: object | None = None
 
 
 def resource_path(relative: str) -> Path:
@@ -56,12 +57,14 @@ class AsyncHandLandmarker:
         minimum_presence_confidence: float = 0.45,
         minimum_tracking_confidence: float = 0.42,
         static_image_mode: bool = False,
+        region_tracking: bool = False,
     ) -> None:
         self.model_path = Path(model_path)
         if not self.model_path.is_file():
             raise FileNotFoundError(f"Не найдена модель руки: {self.model_path}")
         self._external_callback = result_callback
         self._static_image_mode = bool(static_image_mode)
+        self.region_tracking = bool(region_tracking)
         self._lock = threading.RLock()
         self._latest: LandmarkPacket | None = None
         self._last_submit_ms = -1
@@ -71,7 +74,6 @@ class AsyncHandLandmarker:
         self._queued = None
         self._input_generation = 0
         self.last_profile = {}
-        self.addons = None
         self._last_input_at = -math.inf
         self._closing = False
         self._closed_event = threading.Event()
@@ -88,7 +90,7 @@ class AsyncHandLandmarker:
         try:
             # VIDEO retains rectangles in its input coordinate system. Full
             # frame and cropped frame must never share that tracking memory.
-            self._region_landmarker = (None if self._static_image_mode else
+            self._region_landmarker = (None if self._static_image_mode or not self.region_tracking else
                 mp.tasks.vision.HandLandmarker.create_from_options(options))
         except Exception:
             self._landmarker.close()
@@ -131,7 +133,7 @@ class AsyncHandLandmarker:
         return task_timestamp_ms
 
     def _run(self):
-        region_tracker, generation = HandRegionTracker(), None
+        region_tracker, generation = HandRegionTracker(crop_enabled=self.region_tracking), None
         try:
             while True:
                 with self._condition:
@@ -140,22 +142,10 @@ class AsyncHandLandmarker:
                         return
                     frame, source_timestamp, stamp, frame_generation = self._queued
                     self._queued = None
-                addons = self.addons
-                addon_token = addons.token() if addons is not None else None
                 try:
                     if generation != frame_generation:
                         region_tracker.reset()
                         generation = frame_generation
-                    if addons is not None:
-                        with self._lock:
-                            reference = self._latest
-                            same_size = self.last_profile.get('source_size') == (frame.shape[1],frame.shape[0])
-                        if (same_size and reference is not None and reference.hands
-                                and 0 <= source_timestamp-reference.source_timestamp <= .09):
-                            # Only the box comes from the previous palm. Fingers
-                            # are inferred on this frame in parallel with MP.
-                            addons.queue_refinement(frame,reference.hands[0].landmarks,
-                                source_timestamp,token=addon_token)
                     started = monotonic()
                     if self._static_image_mode:
                         region_tracker.reset()
@@ -176,8 +166,6 @@ class AsyncHandLandmarker:
                     with self._lock:
                         if self._closing or frame_generation != self._input_generation:
                             continue
-                    if addons is not None:
-                        addons.observe(frame,result.hand_landmarks[0] if result.hand_landmarks else None,source_timestamp,token=addon_token)
                     self._on_result(result, None, stamp)
                 except Exception as error:
                     with self._condition:
@@ -203,17 +191,6 @@ class AsyncHandLandmarker:
             self._queued = self._latest = None
             self._pending.clear()
             self._pending_order.clear()
-        addons = getattr(self,'addons',None)
-        if addons is not None:
-            addons.invalidate()
-
-    def configure_addons(self, rtmpose=False, flow=False):
-        if self.addons is None and (rtmpose or flow):
-            from .finger_addons import FingerAddons
-            self.addons = FingerAddons()
-        if self.addons is not None:
-            self.addons.configure(rtmpose,flow)
-
     @staticmethod
     def _landmark_list(points) -> object:
         return SimpleNamespace(landmark=list(points))
@@ -232,7 +209,7 @@ class AsyncHandLandmarker:
         ]
         return SimpleNamespace(classification=converted)
 
-    def _on_result(self, result, _output_image, task_timestamp_ms: int) -> None:
+    def _on_result(self, result, _output_image, task_timestamp_ms: int, *, palm_motion=None) -> None:
         with self._lock:
             if getattr(self, '_closing', False):
                 return
@@ -259,7 +236,7 @@ class AsyncHandLandmarker:
                     self._landmark_list(worlds[index]) if index < len(worlds) else None,
                 )
             )
-        packet = LandmarkPacket(source_timestamp, int(task_timestamp_ms), tuple(hands), monotonic())
+        packet = LandmarkPacket(source_timestamp, int(task_timestamp_ms), tuple(hands), monotonic(),palm_motion)
         callback = None
         with self._lock:
             if (not getattr(self, '_closing', False)
@@ -283,12 +260,5 @@ class AsyncHandLandmarker:
             self._pending.clear()
             self._pending_order.clear()
             self._condition.notify_all()
-        addons = getattr(self,'addons',None)
-        if addons is not None:
-            addons.close()
-
     def wait_closed(self, timeout=None):
-        started = monotonic()
-        if not self._closed_event.wait(timeout): return False
-        addons = getattr(self,'addons',None)
-        return addons is None or addons.wait_closed(None if timeout is None else max(0,timeout-(monotonic()-started)))
+        return self._closed_event.wait(timeout)

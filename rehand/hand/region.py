@@ -34,21 +34,32 @@ class HandRegionTracker:
 
     MAX_GAP = .18
 
-    def __init__(self):
+    def __init__(self, *, stable=False, crop_enabled=True):
+        self.stable = bool(stable)
+        self.crop_enabled = bool(crop_enabled)
         self.reset()
 
     def reset(self):
         self.region = self.at = self.size = None
+        self.misses = 0
 
     def prepare(self, frame, at, max_width=640):
         height, width = frame.shape[:2]
         region = self.region
-        if (region is None or self.size != (width, height) or self.at is None
+        if (not self.crop_enabled or region is None or self.size != (width, height) or self.at is None
                 or not 0 < at-self.at <= self.MAX_GAP):
             self.reset()
             region = FrameRegion(width, height, 0, 0, width, height)
             image = frame
+        elif self.stable and self.misses >= 2:
+            region = FrameRegion(width, height, 0, 0, width, height)
+            image = frame
         else:
+            if self.stable and self.misses == 1:
+                side = min(2*max(width, height), math.ceil(region.width*1.2))
+                region = FrameRegion(width, height,
+                    round(region.left+(region.width-side)/2),
+                    round(region.top+(region.height-side)/2), side, side)
             x, y, w, h = region.left, region.top, region.width, region.height
             # Constant padding never duplicates fingers at the physical edge.
             image = np.zeros((h, w, 3), dtype=frame.dtype)
@@ -62,8 +73,14 @@ class HandRegionTracker:
         return image, region
 
     def observe(self, result, at, width, height):
-        if not result.hand_landmarks:
+        if not self.crop_enabled:
             self.reset()
+            return
+        if not result.hand_landmarks:
+            if self.stable and self.region is not None:
+                self.misses += 1
+            else:
+                self.reset()
             return
         hand = NS(landmark=result.hand_landmarks[0])
         points = hand.landmark
@@ -83,6 +100,9 @@ class HandRegionTracker:
         cx = (wrist.x*.35+middle.x*.65)*width
         cy = (wrist.y*.35+middle.y*.65)*height
         extent = max(max(abs(p.x*width-cx), abs(p.y*height-cy)) for p in points)
+        if self.stable:
+            extents = sorted(max(abs(p.x*width-cx),abs(p.y*height-cy)) for p in points)
+            extent = min(extent,extents[-2]*1.4)
         side = min(2*max(width, height), max(96., 3*span, 2.5*extent))
         if self.region is not None and self.size == (width, height) and self.at is not None:
             dt = at-self.at
@@ -94,3 +114,4 @@ class HandRegionTracker:
         side = math.ceil(side)
         self.region = FrameRegion(width, height, round(cx-side/2), round(cy-side/2), side, side)
         self.at, self.size = at, (width, height)
+        self.misses = 0

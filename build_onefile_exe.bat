@@ -15,7 +15,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-%REHAND_PYTHON% -m PyInstaller --noconfirm --clean --distpath "%~dp0dist" --workpath "%~dp0build\pyinstaller" reHand.spec
+%REHAND_PYTHON% -m PyInstaller --noconfirm --clean --distpath "%~dp0dist-clean" --workpath "%~dp0build\clean-baseline" reHand.spec
 if errorlevel 1 (
   echo.
   echo [ERROR] Build failed with code %errorlevel%.
@@ -25,6 +25,6 @@ if errorlevel 1 (
 
 echo.
 echo [OK] Build complete. Check:
-echo   %~dp0dist
+echo   %~dp0dist-clean
 pause
 endlocal

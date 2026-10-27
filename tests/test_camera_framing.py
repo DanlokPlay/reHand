@@ -142,6 +142,7 @@ def test_region_draft_cancel_apply_and_reset(qt, tmp_path):
 
 def test_phone_controls_apply_resolution_and_zoom_together(qt, tmp_path):
     service = preview_service(tmp_path)
+    service.connect_source = lambda **kwargs: None
     dialog = CameraPage(service)
     try:
         dialog.device_picker.setCurrentIndex(1)

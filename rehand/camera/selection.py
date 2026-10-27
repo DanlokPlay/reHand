@@ -10,6 +10,18 @@ from .models import CameraDevice, CameraFormat, CameraProfile
 DEFAULT_CAMERA_RESOLUTION = (1280, 720)
 
 
+def resolve_camera_device(devices, device_id):
+    """Migrate an old identifier only when it names one unambiguous device."""
+    if not device_id:
+        return None
+    exact = next((item for item in devices if item.id == device_id), None)
+    if exact is not None:
+        return exact
+    matches = [item for item in devices if item.legacy_id == device_id
+               or item.id == device_id.lower().split('#{', 1)[0]]
+    return matches[0] if len(matches) == 1 else None
+
+
 def load_saved_camera_profile(
     path: str | Path = CAMERA_PROFILE_PATH,
 ) -> CameraProfile | None:
@@ -25,7 +37,7 @@ def ordered_camera_devices(
     profile: CameraProfile | None = None,
     preferred_id: str = "",
 ) -> tuple[CameraDevice, ...]:
-    """Put an explicit choice first, then the saved device, then all others."""
+    """Respect explicit choices; prefer physical webcams in automatic mode."""
     devices = tuple(devices)
     priority = [preferred_id, profile.device_id if profile else ""]
     ordered: list[CameraDevice] = []
@@ -33,11 +45,13 @@ def ordered_camera_devices(
     for device_id in priority:
         if not device_id:
             continue
-        device = next((item for item in devices if item.id == device_id), None)
+        device = resolve_camera_device(devices, device_id)
+        if device_id != preferred_id and device is not None and device.is_virtual and any(not item.is_virtual for item in devices):
+            continue
         if device is not None and device.id not in used:
             ordered.append(device)
             used.add(device.id)
-    for device in devices:
+    for device in sorted(devices, key=lambda item: item.is_virtual):
         if device.id not in used:
             ordered.append(device)
             used.add(device.id)

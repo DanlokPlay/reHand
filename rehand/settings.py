@@ -24,8 +24,6 @@ class Settings:
     scroll_speed: int = 5
     pinch_slowdown: int = 0
     drag_release: int = 30
-    hand_refiner: bool = False
-    finger_flow: bool = False
     phone_fps: int = 0
     phone_resolution: tuple[int, int] | None = None
     phone_zoom: float = 1.0
@@ -54,7 +52,7 @@ class Settings:
         if not isinstance(data, dict):
             return defaults
         result = {}
-        for name in ('inverse_x', 'skeleton', 'screen_expanded','hand_refiner','finger_flow'):
+        for name in ('inverse_x', 'skeleton', 'screen_expanded'):
             result[name] = data.get(name) if isinstance(data.get(name), bool) else getattr(defaults, name)
         result['source'] = data.get('source') if data.get('source') in ('camera', 'scrcpy') else 'camera'
         result['facing'] = data.get('facing') if data.get('facing') in ('front', 'back') else 'front'

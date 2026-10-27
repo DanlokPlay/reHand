@@ -24,59 +24,6 @@ from .test_application import build, wait_for
 from .support import demo_samples
 
 
-@pytest.mark.parametrize('reset',[False,True])
-def test_addon_switches_release_pause_and_persist_without_camera_or_real_input(qt,tmp_path,reset):
-    from .test_application import Model
-    from PySide6.QtWidgets import QPushButton
-    class ConfiguredModel(Model):
-        def configure_addons(self,rtmpose,flow):
-            self.flags = (rtmpose,flow)
-    service,mouse = build(tmp_path,model_factory=ConfiguredModel)
-    window = MainWindow(service,register_hotkey=False)
-    try:
-        service.start()
-        wait_for(lambda:service.latest().ready)
-        service.toggle()
-        mouse.left_down()
-        window.show_addons()
-        dialog = window.addons_dialog
-        assert not mouse.left_pressed and not service.latest().enabled
-        dialog.refiner.setChecked(True)
-        dialog.flow.setChecked(True)
-        assert service.pipeline.landmarker.flags == (True,True)
-        assert not service.latest().enabled and service.runtime.inhibited
-        if reset:
-            control = next(b for b in dialog.findChildren(QPushButton) if b.text()=='Выключить обе')
-            QTest.mouseClick(control,Qt.LeftButton)
-            assert not dialog.service.settings.hand_refiner and not dialog.service.settings.finger_flow
-        dialog.accept()
-        qt.processEvents()
-        assert not service.latest().enabled and not service.runtime.inhibited
-    finally:
-        window.close()
-        service.wait_closed(3)
-        service._settings_writer.shutdown(wait=True)
-    saved = service.store.load()
-    assert (saved.hand_refiner,saved.finger_flow) == ((False,False) if reset else (True,True))
-
-
-def test_video_shows_fresh_addon_points_and_distinguishes_flow_prediction(qt,tmp_path):
-    service = preview_service(tmp_path)
-    window = MainWindow(service,register_hotkey=False)
-    try:
-        points = tuple((x+.01,y) for x,y in service.snapshot.landmarks)
-        service.snapshot = replace(service.snapshot,finger_landmarks=points,finger_predicted=True)
-        window.refresh_state()
-        assert window.control_page.video.landmarks == points
-        assert window.control_page.video.predicted
-        service.snapshot = replace(service.snapshot,finger_landmarks=(),finger_predicted=False)
-        window.refresh_state()
-        assert window.control_page.video.landmarks == service.snapshot.landmarks
-        assert not window.control_page.video.predicted
-    finally:
-        window.close()
-
-
 @pytest.fixture(scope='session')
 def qt():
     app = QApplication.instance() or QApplication([])
@@ -108,9 +55,8 @@ def test_native_window_renders_and_keeps_controls_inside(qt,tmp_path,size):
         window.resize(*size)
         window.show()
         qt.processEvents()
-        assert window.pause_button.isVisible() and window.control_page.test_button.isVisible()
-        for control in (window.pause_button,window.control_page.test_button,window.control_page.video,window.control_page.cursor_screen,
-                        window.control_page.scroll_field.slider):
+        assert window.pause_button.isVisible() and window.settings_button.isVisible()
+        for control in (window.pause_button,window.settings_button,window.control_page.video,window.control_page.cursor_screen):
             rect=control.rect()
             top=control.mapTo(window,rect.topLeft())
             bottom=control.mapTo(window,rect.bottomRight())
@@ -124,10 +70,8 @@ def test_native_window_renders_and_keeps_controls_inside(qt,tmp_path,size):
             output=Path(capture_directory)/'hand-only-native.png'
             output.parent.mkdir(parents=True, exist_ok=True)
             assert window.grab().save(str(output))
-        QTest.mouseClick(window.control_page.screen_toggle,Qt.LeftButton)
-        assert not window.control_page.screen_body.isVisible()
-        QTest.mouseClick(window.control_page.screen_toggle,Qt.LeftButton)
-        assert window.control_page.screen_body.isVisible()
+        assert window.control_page.cursor_screen.isVisible()
+        assert not window.camera_page.device_picker.isVisible()
     finally:
         window.close()
 

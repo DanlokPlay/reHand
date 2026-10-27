@@ -2,7 +2,9 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv*/
 venv/
+env/
 *.egg-info/
 .pytest_cache/
 .mypy_cache/
@@ -16,13 +18,20 @@ htmlcov/
 /artifacts/
 /build_*/
 /dist_*/
+/dist-trial/
+/dist-clean/
+/dist-hamer/
+/dist-*/
+/build-*/
 /downloads/
+/releases/
 *.log
 *.spec
 !reHand.spec
 
 # Machine settings, private examples and previous local work
 /.local-cleanup.json
+/.local-prepared-review.json
 /camera_profile.json
 /camera_modes.json
 /settings.json
@@ -32,9 +41,38 @@ htmlcov/
 /.superpowers/
 /docs/verification/occlusion-examples/
 /experiments/**/vendor/
+/vendor/
+/models/
+/weights/
+/recordings/
+/datasets/
+/training-data/
+/configs/*.local.json
+/configs/*-runtime.json
+*.ckpt
+*.pt
+*.pth
+*.onnx
+*.safetensors
+MANO_*.pkl
+*.npz
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+id_rsa
+id_ed25519
 
 # Editors and operating-system metadata
 .idea/

@@ -1,0 +1,14 @@
+{
+  "python": "C:/reHand-runtime/env/Scripts/python.exe",
+  "vendor": "C:/reHand-runtime/HaMeR",
+  "weights": "C:/reHand-runtime/models/hamer.ckpt",
+  "model_config": "C:/reHand-runtime/models/model-config.yaml",
+  "mano": "C:/reHand-runtime/models/mano",
+  "mean": "C:/reHand-runtime/models/mano_mean_params.npz",
+  "precision": "backbone_fp16",
+  "preprocessing": "opencv",
+  "sdpa": true,
+  "cuda_graph": true,
+  "fast_init": true,
+  "worker": "C:/path/to/reHand/tools/hamer_worker.py"
+}
