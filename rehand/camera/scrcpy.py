@@ -15,7 +15,7 @@ from ..performance import FrameRateMeter
 from ..state import CameraStatus, StartupStage
 from .models import CapturedFrame
 from .phone_video import H264Decoder, H264PacketDecoder
-from .android import find_scrcpy_executable, find_adb_executable, wait_for_device
+from .android import ADB_STARTUP_TIMEOUT, find_scrcpy_executable, find_adb_executable, wait_for_device
 from .phone_modes import PhoneMode, camera_capabilities, phone_modes, broken_green_frame
 from .history import ModeRecord, phone_key
 import time
@@ -34,7 +34,8 @@ def list_adb_devices(adb=None):
     if not adb:
         return []
     try:
-        output = subprocess.check_output([adb, 'devices'], text=True, timeout=3, creationflags=NO_WINDOW)
+        output = subprocess.check_output([adb, 'devices'], text=True,
+                                         timeout=ADB_STARTUP_TIMEOUT, creationflags=NO_WINDOW)
         return [parts[0] for line in output.splitlines() if len(parts := line.split()) == 2 and parts[1] == 'device']
     except (OSError, subprocess.SubprocessError):
         return []

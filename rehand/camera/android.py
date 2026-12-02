@@ -9,6 +9,9 @@ from ..clock import monotonic
 
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+# Even `adb devices` starts a missing daemon. Windows can need over five
+# seconds before its startup ACK; killing the client at 3-4 s aborts the server.
+ADB_STARTUP_TIMEOUT = 15
 
 
 def find_scrcpy_executable():
@@ -29,7 +32,7 @@ def find_adb_executable():
 
 def device_states(adb):
     output = subprocess.check_output([adb, 'devices'], text=True, encoding='utf-8', errors='replace',
-                                    stderr=subprocess.STDOUT, timeout=3, creationflags=NO_WINDOW)
+                                    stderr=subprocess.STDOUT, timeout=ADB_STARTUP_TIMEOUT, creationflags=NO_WINDOW)
     return [(parts[0], parts[1]) for line in output.splitlines()
             if len(parts := line.split()) >= 2 and parts[1] in ('device', 'unauthorized', 'offline')]
 
@@ -37,7 +40,9 @@ def device_states(adb):
 def wait_for_device(adb, canceled, wait, progress, *, timeout=30, clock=monotonic):
     if canceled():
         raise RuntimeError('Подключение телефона отменено')
-    subprocess.check_output([adb, 'start-server'], stderr=subprocess.STDOUT, timeout=4, creationflags=NO_WINDOW)
+    progress('Запускаем ADB…')
+    subprocess.check_output([adb, 'start-server'], stderr=subprocess.STDOUT,
+                            timeout=ADB_STARTUP_TIMEOUT, creationflags=NO_WINDOW)
     deadline, reconnected = clock()+timeout, set()
     while not canceled() and clock() < deadline:
         states = device_states(adb)

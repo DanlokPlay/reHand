@@ -1,4 +1,5 @@
 import ctypes
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -102,6 +103,26 @@ def test_authorization_starts_adb_and_reconnects_only_the_unauthorized_phone(mon
                              messages.append, clock=lambda: now[0])
     assert serial == 'phone' and messages
     assert calls == [['adb', 'start-server'], ['adb', '-s', 'phone', 'reconnect']]
+
+
+@pytest.mark.parametrize('entry', ['authorization', 'device_states', 'list_adb_devices'])
+def test_cold_adb_startup_survives_a_five_second_daemon_ack(monkeypatch, entry):
+    """Reproduce the startup ACK arriving after the former 3-4 second limit."""
+    from rehand.camera.android import device_states
+    from rehand.camera.scrcpy import list_adb_devices
+
+    def cold_command(arguments, **options):
+        if options['timeout'] < 5.1:
+            raise subprocess.TimeoutExpired(arguments, options['timeout'])
+        return 'List of devices attached\nphone\tdevice\n'
+
+    monkeypatch.setattr('rehand.camera.android.subprocess.check_output', cold_command)
+    if entry == 'authorization':
+        assert wait_for_device('adb', lambda: False, lambda _: None, lambda _: None) == 'phone'
+    elif entry == 'device_states':
+        assert device_states('adb') == [('phone', 'device')]
+    else:
+        assert list_adb_devices('adb') == ['phone']
 
 
 @pytest.mark.parametrize('cancel', [False, True])
